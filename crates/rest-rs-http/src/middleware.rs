@@ -2,13 +2,14 @@
 //!
 //! ```no_run
 //! use std::time::Duration;
-//! use rest_rs_http::middleware::{compression, cors, logger, request_id, timeout, Cors};
+//! use rest_rs_http::middleware::{compression, concurrency_limit, cors, logger, request_id, timeout, Cors};
 //! use rest_rs_http::Router;
 //!
 //! let router = Router::new()
 //!     .middleware(request_id)
 //!     .middleware(logger)
 //!     .middleware(cors(Cors::new().allow_origin("https://app.example.com")))
+//!     .middleware(concurrency_limit(512))
 //!     .middleware(timeout(Duration::from_secs(30)))
 //!     .middleware(compression);
 //! ```
@@ -235,8 +236,39 @@ pub fn cors(
     }
 }
 
+/// Answer `503 Service Unavailable` when more than `max` requests are
+/// already being handled.
+///
+/// An async server accepts work without limit, so under overload requests
+/// pile up, memory grows and every request gets slower. Refusing the excess
+/// early keeps the requests that are admitted fast, and tells clients to
+/// back off with `retry-after`.
+///
+/// Size `max` to what the slowest shared resource can take, e.g. a few times
+/// the database pool size. A streamed response counts until its headers are
+/// sent, not for as long as the stream stays open.
+pub fn concurrency_limit(
+    max: usize,
+) -> impl Fn(Request, Next) -> BoxFuture<'static, Response> + Send + Sync + 'static {
+    let slots = Arc::new(tokio::sync::Semaphore::new(max.max(1)));
+    move |req, next| {
+        let slots = slots.clone();
+        Box::pin(async move {
+            let Ok(_slot) = slots.try_acquire() else {
+                return Error::unavailable("server is busy")
+                    .into_response()
+                    .with_header(header::RETRY_AFTER, HeaderValue::from_static("1"));
+            };
+            next.run(req).await
+        })
+    }
+}
+
 /// Bodies smaller than this are not worth compressing.
 const MIN_COMPRESSED_SIZE: usize = 1024;
+
+/// Bodies at least this large are compressed off the worker threads.
+const OFFLOAD_COMPRESSION_SIZE: usize = 64 * 1024;
 
 /// Compress response bodies with gzip when the client accepts it.
 ///
@@ -268,13 +300,17 @@ pub async fn compression(req: Request, next: Next) -> Response {
         return response;
     }
 
-    let mut encoder = flate2::write::GzEncoder::new(
-        Vec::with_capacity(response.body.len() / 2),
-        flate2::Compression::fast(),
-    );
-    let compressed = encoder
-        .write_all(&response.body)
-        .and_then(|()| encoder.finish());
+    // Compressing a large body takes long enough to hold up other requests
+    // on this worker thread, so it runs on the blocking pool instead.
+    let body = response.body.clone();
+    let compressed = if body.len() >= OFFLOAD_COMPRESSION_SIZE {
+        match crate::blocking(move || gzip(&body)).await {
+            Ok(compressed) => compressed,
+            Err(_) => return response,
+        }
+    } else {
+        gzip(&body)
+    };
     match compressed {
         Ok(compressed) if compressed.len() < response.body.len() => {
             response.body = compressed.into();
@@ -286,6 +322,15 @@ pub async fn compression(req: Request, next: Next) -> Response {
         }
         _ => response,
     }
+}
+
+fn gzip(body: &[u8]) -> std::io::Result<Vec<u8>> {
+    let mut encoder = flate2::write::GzEncoder::new(
+        Vec::with_capacity(body.len() / 2),
+        flate2::Compression::fast(),
+    );
+    encoder.write_all(body)?;
+    encoder.finish()
 }
 
 /// Whether an `accept-encoding` value allows gzip (`gzip` or `*`, with `q` not 0).

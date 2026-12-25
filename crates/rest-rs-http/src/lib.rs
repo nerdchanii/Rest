@@ -23,6 +23,7 @@
 
 #![forbid(unsafe_code)]
 
+mod blocking;
 mod error;
 pub mod middleware;
 mod request;
@@ -32,6 +33,7 @@ mod server;
 pub mod sse;
 pub mod stream;
 
+pub use blocking::blocking;
 pub use error::{Error, Result};
 pub use request::Request;
 pub use response::{IntoResponse, Json, Response};

@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use rest_rs_http::middleware::{compression, cors, request_id, timeout, Cors, RequestId};
+use rest_rs_http::middleware::{
+    compression, concurrency_limit, cors, request_id, timeout, Cors, RequestId,
+};
 use rest_rs_http::sse::{self, Event};
 use rest_rs_http::{header, stream, HeaderValue};
 use rest_rs_http::{Json, Method, Next, Request, Response, Result, Router, StatusCode};
@@ -386,4 +388,111 @@ async fn compression_applies_only_where_it_helps() {
         let res = app.handle(gzip(untouched)).await;
         assert!(!res.headers.contains_key("content-encoding"), "{untouched}");
     }
+}
+
+#[tokio::test]
+async fn large_bodies_are_compressed_too() {
+    async fn huge(_req: Request) -> String {
+        "lorem ipsum dolor sit amet ".repeat(20_000) // ~540 KiB, compressed off the worker thread
+    }
+    let app = Router::new()
+        .middleware(compression)
+        .get("/", huge)
+        .build()
+        .unwrap();
+    let res = app
+        .handle(Request::get("/").with_header("accept-encoding", "gzip"))
+        .await;
+    assert_eq!(res.headers["content-encoding"], "gzip");
+    assert_eq!(gunzip(&res.body).len(), 27 * 20_000);
+}
+
+#[tokio::test]
+async fn excess_requests_are_refused_instead_of_piling_up() {
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+
+    let release = Arc::new(Notify::new());
+    let entered = Arc::new(tokio::sync::Semaphore::new(0));
+    let (gate, arrived) = (release.clone(), entered.clone());
+    let app = Router::new()
+        .middleware(concurrency_limit(2))
+        .get("/work", move |_req: Request| {
+            let (gate, arrived) = (gate.clone(), arrived.clone());
+            async move {
+                arrived.add_permits(1);
+                gate.notified().await;
+                "done"
+            }
+        })
+        .build()
+        .unwrap();
+
+    // Two requests occupy both slots.
+    let first = tokio::spawn({
+        let app = app.clone();
+        async move { app.handle(Request::get("/work")).await }
+    });
+    let second = tokio::spawn({
+        let app = app.clone();
+        async move { app.handle(Request::get("/work")).await }
+    });
+    let _both_inside = entered.acquire_many(2).await.unwrap();
+
+    // The third is refused at once, with a hint to retry.
+    let refused = app.handle(Request::get("/work")).await;
+    assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(refused.headers["retry-after"], "1");
+
+    // Once the slots free up, requests are admitted again.
+    release.notify_waiters();
+    assert_eq!(first.await.unwrap().body_text(), "done");
+    assert_eq!(second.await.unwrap().body_text(), "done");
+    let admitted = tokio::spawn({
+        let app = app.clone();
+        async move { app.handle(Request::get("/work")).await }
+    });
+    entered.acquire().await.unwrap().forget();
+    release.notify_waiters();
+    assert_eq!(admitted.await.unwrap().status, StatusCode::OK);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn blocking_work_does_not_stall_other_requests() {
+    use rest_rs_http::blocking;
+
+    async fn slow(_req: Request) -> Result<&'static str> {
+        blocking(|| std::thread::sleep(Duration::from_millis(300))).await?;
+        Ok("slow")
+    }
+    async fn panics(_req: Request) -> Result<&'static str> {
+        blocking(|| panic!("worker blew up")).await?;
+        Ok("unreachable")
+    }
+    let app = Router::new()
+        .get("/slow", slow)
+        .get("/fast", |_req: Request| async { "fast" })
+        .get("/panics", panics)
+        .build()
+        .unwrap();
+
+    // Even with a single worker thread, the fast request finishes while the
+    // slow one is still sleeping on the blocking pool.
+    let slow = tokio::spawn({
+        let app = app.clone();
+        async move { app.handle(Request::get("/slow")).await }
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let started = std::time::Instant::now();
+    assert_eq!(app.handle(Request::get("/fast")).await.body_text(), "fast");
+    assert!(
+        started.elapsed() < Duration::from_millis(150),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(slow.await.unwrap().body_text(), "slow");
+
+    let res = app.handle(Request::get("/panics")).await;
+    assert_eq!(res.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!res.body_text().contains("blew up"));
 }

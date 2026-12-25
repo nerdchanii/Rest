@@ -67,11 +67,11 @@ pub use aspect::{Aspect, JoinPoint, Traced};
 pub use async_trait::async_trait;
 pub use container::Container;
 pub use rest_rs_http as http;
+pub use rest_rs_http::{blocking, sse, stream};
 pub use rest_rs_http::{
     middleware, App, Error, IntoResponse, Json, Method, Next, Request, Response, Result, Router,
     Server, StatusCode,
 };
-pub use rest_rs_http::{sse, stream};
 pub use rest_rs_macros::{around, controller, injectable, module, retry, Validate};
 pub use validation::{Validate, ValidationErrors};
 

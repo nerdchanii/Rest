@@ -114,6 +114,8 @@ Application::create::<AppModule>()
     .await
 ```
 
+`Server::max_connections(n)`으로 동시 연결 수를 제한할 수 있습니다. 기본은 제한 없음입니다.
+
 서버 설정은 `server`로 바꿉니다. 수명 주기 훅도 그대로 실행됩니다.
 
 ```rust

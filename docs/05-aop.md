@@ -64,6 +64,7 @@ Application::create::<AppModule>()
 | `timeout(Duration)` | 시간이 넘으면 `503` |
 | `cors(Cors)` | preflight 응답과 CORS 헤더. 기본은 모든 출처 차단 |
 | `compression` | 클라이언트가 gzip을 받으면 응답 본문을 압축 |
+| `concurrency_limit(n)` | 동시 요청이 `n`을 넘으면 `503` ([동시성 모델](12-concurrency.md)) |
 
 - `request_id`를 `logger`보다 먼저 추가해야 로그에 ID가 찍힙니다.
 - `compression`은 1 KiB 이상의 텍스트 계열 본문(`text/*`, JSON, JavaScript, XML, SVG)만 압축합니다. 이미지, 스트리밍 응답, 이미 인코딩된 응답은 그대로 둡니다.

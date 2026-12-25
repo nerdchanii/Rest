@@ -43,6 +43,8 @@ cargo fmt --all
 - 클라이언트에 보일 에러는 `Error::not_found(..)` 등으로 만든다. 그 외에는 `?`만 쓴다.
 - 환경 변수는 설정 provider 안에서 `rest_rs::env`로만 읽는다.
 - 연결 종료나 버퍼 비우기는 `Lifecycle::on_shutdown`에 두고, 모듈의 `lifecycle(...)`에 적는다.
+- 핸들러와 서비스에서 블로킹 코드(동기 I/O, `std::fs`, `std::thread::sleep`, 해시·이미지 같은 무거운 계산)는 `rest_rs::blocking(|| ..).await?`로 감싼다.
+- 락(`std::sync::Mutex`)을 잡은 채 `.await`하지 않는다.
 - 스트리밍/SSE를 보내는 태스크는 `send`가 실패하면 즉시 멈춘다. 클라이언트가 끊긴 것이다.
 - 로그인 사용자 같은 요청별 값은 provider에 저장하지 않는다. `req.insert`와 `#[ext]`를 쓴다.
 

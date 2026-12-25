@@ -244,3 +244,35 @@ async fn a_failed_stream_ends_without_the_final_chunk_marker() {
         "a failed body must not look complete: {response:?}"
     );
 }
+
+#[tokio::test]
+async fn connections_over_the_limit_wait_for_a_free_slot() {
+    let server = start(|s| s.max_connections(1)).await;
+
+    // The first connection stays open (keep-alive) and holds the only slot.
+    let mut first = TcpStream::connect(server.addr).await.unwrap();
+    first
+        .write_all(b"GET / HTTP/1.1\r\nhost: test\r\n\r\n")
+        .await
+        .unwrap();
+    let mut buffer = [0u8; 256];
+    let read = first.read(&mut buffer).await.unwrap();
+    assert!(String::from_utf8_lossy(&buffer[..read]).starts_with("HTTP/1.1 200 OK"));
+
+    // The second connects (the OS queues it) but is not served yet.
+    let addr = server.addr;
+    let mut second = tokio::spawn(async move { exchange(addr, &get("/")).await });
+    let waited = tokio::time::timeout(Duration::from_millis(200), &mut second).await;
+    assert!(
+        waited.is_err(),
+        "the second connection was served past the limit"
+    );
+
+    // Closing the first frees the slot and the second is served.
+    drop(first);
+    let response = tokio::time::timeout(Duration::from_secs(3), second)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+}

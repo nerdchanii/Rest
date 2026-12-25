@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use rest_rs::middleware::{logger, request_id, timeout};
+use rest_rs::middleware::{compression, concurrency_limit, logger, request_id, timeout};
 use rest_rs::{env, Application, Result};
 use todo::AppModule;
 
@@ -13,7 +13,10 @@ async fn main() -> Result<()> {
         .await?
         .middleware(request_id)
         .middleware(logger)
+        .middleware(concurrency_limit(512))
         .middleware(timeout(Duration::from_secs(30)))
+        .middleware(compression)
+        .server(|server| server.max_connections(10_000))
         .listen(("127.0.0.1", port))
         .await
 }

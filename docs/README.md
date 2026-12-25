@@ -13,5 +13,6 @@
 | [테스트](09-testing.md) | 소켓 없는 테스트, provider 교체 |
 | [코어 라이브러리](10-http-core.md) | `rest-rs-http`만 쓰기 |
 | [스트리밍과 SSE](11-streaming.md) | 큰 응답 스트리밍, 서버에서 이벤트 보내기 |
+| [동시성 모델](12-concurrency.md) | 스레드와 태스크, 블로킹 코드, 과부하 상한 |
 
 에이전트가 코드를 작성할 때 지킬 규칙은 저장소 루트의 [`AGENTS.md`](../AGENTS.md)에 있습니다.

@@ -1,5 +1,6 @@
 use std::convert::Infallible;
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -10,6 +11,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder;
 use hyper_util::server::graceful::GracefulShutdown;
 use tokio::net::{TcpListener, ToSocketAddrs};
+use tokio::sync::Semaphore;
 
 use crate::error::Result;
 use crate::request::Request;
@@ -49,6 +51,7 @@ pub struct Server {
     app: App,
     header_read_timeout: Duration,
     shutdown_grace: Duration,
+    max_connections: Option<usize>,
 }
 
 impl Server {
@@ -57,6 +60,7 @@ impl Server {
             app,
             header_read_timeout: Duration::from_secs(10),
             shutdown_grace: Duration::from_secs(30),
+            max_connections: None,
         }
     }
 
@@ -72,6 +76,16 @@ impl Server {
     /// (default 30s). Requests still running after that are dropped.
     pub fn shutdown_grace(mut self, grace: Duration) -> Self {
         self.shutdown_grace = grace;
+        self
+    }
+
+    /// The most connections served at once (default: unlimited).
+    ///
+    /// At the limit the server stops accepting; further clients wait in the
+    /// operating system's queue until a connection closes. This bounds memory
+    /// and file descriptors under a flood of connections.
+    pub fn max_connections(mut self, max: usize) -> Self {
+        self.max_connections = Some(max.max(1));
         self
     }
 
@@ -99,7 +113,20 @@ impl Server {
         let graceful = GracefulShutdown::new();
         tokio::pin!(shutdown);
 
+        let slots = self
+            .max_connections
+            .map(|max| Arc::new(Semaphore::new(max)));
+
         loop {
+            // With a connection limit, wait for a free slot before accepting.
+            let slot = match &slots {
+                Some(slots) => tokio::select! {
+                    slot = slots.clone().acquire_owned() => slot.ok(),
+                    _ = &mut shutdown => break,
+                },
+                None => None,
+            };
+
             let stream = tokio::select! {
                 accepted = listener.accept() => match accepted {
                     Ok((stream, _)) => stream,
@@ -145,6 +172,7 @@ impl Server {
                 if let Err(e) = connection.await {
                     tracing::debug!(error = %e, "connection closed with error");
                 }
+                drop(slot); // frees the connection slot
             });
         }
 
