@@ -3,7 +3,7 @@
 pub mod auth;
 pub mod todos;
 
-use keel::prelude::*;
+use rest_rs::prelude::*;
 
 use crate::todos::TodoModule;
 

@@ -59,13 +59,13 @@ fn for_struct(item: ItemStruct) -> Result<TokenStream> {
     Ok(quote! {
         #item
 
-        impl<__M> ::keel::Injectable<__M> for #name
+        impl<__M> ::rest_rs::Injectable<__M> for #name
         where
-            __M: 'static #(+ ::keel::Has<#deps>)*,
+            __M: 'static #(+ ::rest_rs::Has<#deps>)*,
         {
-            async fn build(__container: &mut ::keel::Container) -> ::keel::Result<Self> {
-                ::keel::Result::Ok(Self {
-                    #(#names: <__M as ::keel::Has<#deps>>::resolve(__container).await?,)*
+            async fn build(__container: &mut ::rest_rs::Container) -> ::rest_rs::Result<Self> {
+                ::rest_rs::Result::Ok(Self {
+                    #(#names: <__M as ::rest_rs::Has<#deps>>::resolve(__container).await?,)*
                 })
             }
         }
@@ -132,21 +132,21 @@ fn for_impl(item: ItemImpl) -> Result<TokenStream> {
         }
     };
     let built = if returns_result {
-        quote!(Self::new(#(#vars),*) #dot_await .map_err(::keel::Error::from))
+        quote!(Self::new(#(#vars),*) #dot_await .map_err(::rest_rs::Error::from))
     } else {
-        quote!(::keel::Result::Ok(Self::new(#(#vars),*) #dot_await))
+        quote!(::rest_rs::Result::Ok(Self::new(#(#vars),*) #dot_await))
     };
 
     let self_ty = &item.self_ty;
     Ok(quote! {
         #item
 
-        impl<__M> ::keel::Injectable<__M> for #self_ty
+        impl<__M> ::rest_rs::Injectable<__M> for #self_ty
         where
-            __M: 'static #(+ ::keel::Has<#deps>)*,
+            __M: 'static #(+ ::rest_rs::Has<#deps>)*,
         {
-            async fn build(__container: &mut ::keel::Container) -> ::keel::Result<Self> {
-                #(let #vars = <__M as ::keel::Has<#deps>>::resolve(__container).await?;)*
+            async fn build(__container: &mut ::rest_rs::Container) -> ::rest_rs::Result<Self> {
+                #(let #vars = <__M as ::rest_rs::Has<#deps>>::resolve(__container).await?;)*
                 #built
             }
         }

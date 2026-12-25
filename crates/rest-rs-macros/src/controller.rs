@@ -81,17 +81,17 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
     Ok(quote! {
         #item
 
-        impl<__M> ::keel::Controller<__M> for #self_ty
+        impl<__M> ::rest_rs::Controller<__M> for #self_ty
         where
-            __M: 'static #(+ ::keel::Has<#guard_types>)*,
+            __M: 'static #(+ ::rest_rs::Has<#guard_types>)*,
         {
             async fn mount(
                 __this: ::std::sync::Arc<Self>,
-                __container: &mut ::keel::Container,
-                __router: &mut ::keel::Router,
-            ) -> ::keel::Result<()> {
+                __container: &mut ::rest_rs::Container,
+                __router: &mut ::rest_rs::Router,
+            ) -> ::rest_rs::Result<()> {
                 #(#routes)*
-                ::keel::Result::Ok(())
+                ::rest_rs::Result::Ok(())
             }
         }
     })
@@ -225,16 +225,16 @@ fn expand_route(
     Ok(Some(quote! {
         {
             let __this = __this.clone();
-            #(let #guard_vars = <__M as ::keel::Has<#guards>>::resolve(__container).await?;)*
-            __router.add(::keel::Method::#method, #path, move |mut __req: ::keel::Request| {
+            #(let #guard_vars = <__M as ::rest_rs::Has<#guards>>::resolve(__container).await?;)*
+            __router.add(::rest_rs::Method::#method, #path, move |mut __req: ::rest_rs::Request| {
                 let __this = __this.clone();
                 #(let #guard_vars = #guard_vars.clone();)*
                 #[allow(unused_mut, unused_variables)]
                 async move {
-                    #(::keel::Guard::check(&*#guard_vars, &mut __req).await?;)*
+                    #(::rest_rs::Guard::check(&*#guard_vars, &mut __req).await?;)*
                     #(#extract)*
                     let __out = __this.#name(#(#call_args),*).await;
-                    ::keel::Result::<::keel::Response>::Ok(::keel::IntoResponse::into_response(__out))
+                    ::rest_rs::Result::<::rest_rs::Response>::Ok(::rest_rs::IntoResponse::into_response(__out))
                 }
             });
         }

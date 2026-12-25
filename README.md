@@ -1,12 +1,12 @@
-# keel
+# Rest.rs
 
-Rust 백엔드를 위한 두 계층 스택입니다. (`keel`은 임시 이름입니다.)
+Rust 백엔드를 위한 두 계층 스택입니다.
 
 | 크레이트 | 역할 | 비유 |
 |---|---|---|
-| `keel-http` | 라우터, 요청/응답, 미들웨어, 서버 | express / fastify |
-| `keel` | 모듈, 의존성 주입, 컨트롤러, 가드 | NestJS |
-| `keel-macros` | `keel`이 쓰는 매크로 (직접 의존하지 않음) | |
+| `rest-rs-http` | 라우터, 요청/응답, 미들웨어, 서버 | express / fastify |
+| `rest-rs` | 모듈, 의존성 주입, 컨트롤러, 가드 | NestJS |
+| `rest-rs-macros` | `rest-rs`가 쓰는 매크로 (직접 의존하지 않음) | |
 
 목표는 네 가지입니다: **런타임 에러가 적을 것, 에이전트가 쓰기 쉬울 것, 사람이 읽기 쉬울 것, 빠를 것.**
 
@@ -14,7 +14,7 @@ Rust 백엔드를 위한 두 계층 스택입니다. (`keel`은 임시 이름입
 
 ```rust
 use std::sync::Arc;
-use keel::prelude::*;
+use rest_rs::prelude::*;
 
 #[injectable]
 pub struct TodoController {
@@ -88,7 +88,7 @@ error[E0277]: `Db` is not available in module `UserModule`
 
 - DI는 트레이트로 검사합니다. `#[module]`이 `Has<T>`를, `#[injectable]`이 `Has<의존성>` 바운드를 생성합니다.
 - 컨테이너는 부팅 때만 쓰입니다. 부팅이 끝나면 모든 의존성은 평범한 `Arc<T>` 필드입니다.
-- 에러 타입은 `keel::Error` 하나입니다. 어떤 에러든 `?`로 `500`이 되고, 내부 내용은 로그에만 남습니다.
+- 에러 타입은 `rest_rs::Error` 하나입니다. 어떤 에러든 `?`로 `500`이 되고, 내부 내용은 로그에만 남습니다.
 
 ### 2. 에이전트와 사람이 쓰기 쉽게
 

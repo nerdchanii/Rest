@@ -1,6 +1,6 @@
 //! End-to-end tests against the wired application, without opening a socket.
 
-use keel::{App, Application, Request, StatusCode};
+use rest_rs::{App, Application, Request, StatusCode};
 use serde_json::json;
 use todo::todos::Todo;
 use todo::AppModule;

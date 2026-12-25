@@ -1,4 +1,4 @@
-//! Procedural macros for `keel`. Use them through the `keel` crate.
+//! Procedural macros for `rest_rs`. Use them through the `rest_rs` crate.
 
 mod controller;
 mod injectable;

@@ -1,4 +1,4 @@
-//! `keel-http` — a small, explicit HTTP library.
+//! `rest-rs-http` — a small, explicit HTTP library.
 //!
 //! One way to do each thing:
 //!
@@ -7,7 +7,7 @@
 //! * failures are returned as [`Error`] with `?`, never panicked
 //!
 //! ```no_run
-//! use keel_http::{serve, Json, Request, Result, Router};
+//! use rest_rs_http::{serve, Json, Request, Result, Router};
 //!
 //! async fn hello(req: Request) -> Result<Json<String>> {
 //!     let name: String = req.param("name")?;

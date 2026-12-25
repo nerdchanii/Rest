@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use keel::prelude::*;
+use rest_rs::prelude::*;
 
 static CONFIGS_BUILT: AtomicUsize = AtomicUsize::new(0);
 
@@ -153,7 +153,7 @@ async fn conflicting_routes_fail_at_startup() {
 
 #[tokio::test]
 async fn handler_panic_becomes_a_500() {
-    let app = keel::Router::new()
+    let app = rest_rs::Router::new()
         .get("/boom", |_req: Request| async {
             if true {
                 panic!("boom");

@@ -2,7 +2,7 @@ mod controller;
 mod dto;
 mod service;
 
-use keel::prelude::*;
+use rest_rs::prelude::*;
 
 pub use controller::TodoController;
 pub use dto::{CreateTodo, ListQuery, Todo};

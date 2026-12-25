@@ -1,4 +1,4 @@
-use keel::prelude::*;
+use rest_rs::prelude::*;
 
 /// Who is making the request. Inserted by [`AuthGuard`], read with `#[ext]`.
 #[derive(Debug, Clone)]

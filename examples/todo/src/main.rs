@@ -1,4 +1,4 @@
-use keel::{middleware, Application, Result};
+use rest_rs::{middleware, Application, Result};
 use todo::AppModule;
 
 #[tokio::main]

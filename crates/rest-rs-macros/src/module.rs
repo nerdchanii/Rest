@@ -117,10 +117,10 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
     // of each entry is kept so that "X is not available" points at the entry.
     let owned = args.providers.iter().chain(&args.controllers).map(|ty| {
         quote_spanned! {ty.span()=>
-            impl ::keel::Has<#ty> for #name {
+            impl ::rest_rs::Has<#ty> for #name {
                 fn resolve(
-                    container: &mut ::keel::Container,
-                ) -> ::keel::BootFuture<'_, ::keel::Result<::std::sync::Arc<#ty>>> {
+                    container: &mut ::rest_rs::Container,
+                ) -> ::rest_rs::BootFuture<'_, ::rest_rs::Result<::std::sync::Arc<#ty>>> {
                     ::std::boxed::Box::pin(container.get_or_build::<#name, #ty>())
                 }
             }
@@ -131,11 +131,11 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
         let module = &import.module;
         import.types.iter().map(move |ty| {
             quote_spanned! {ty.span()=>
-                impl ::keel::Has<#ty> for #name {
+                impl ::rest_rs::Has<#ty> for #name {
                     fn resolve(
-                        container: &mut ::keel::Container,
-                    ) -> ::keel::BootFuture<'_, ::keel::Result<::std::sync::Arc<#ty>>> {
-                        ::keel::__private::resolve_export::<#module, #ty>(container)
+                        container: &mut ::rest_rs::Container,
+                    ) -> ::rest_rs::BootFuture<'_, ::rest_rs::Result<::std::sync::Arc<#ty>>> {
+                        ::rest_rs::__private::resolve_export::<#module, #ty>(container)
                     }
                 }
             }
@@ -144,7 +144,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
 
     let exported = args.exports.iter().map(|ty| {
         quote_spanned! {ty.span()=>
-            impl ::keel::Exports<#ty> for #name {}
+            impl ::rest_rs::Exports<#ty> for #name {}
         }
     });
 
@@ -152,8 +152,8 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
     let providers = &args.providers;
     let register_controllers = args.controllers.iter().map(|ty| {
         quote_spanned! {ty.span()=>
-            let controller = <Self as ::keel::Has<#ty>>::resolve(container).await?;
-            <#ty as ::keel::Controller<Self>>::mount(controller, container, router).await?;
+            let controller = <Self as ::rest_rs::Has<#ty>>::resolve(container).await?;
+            <#ty as ::rest_rs::Controller<Self>>::mount(controller, container, router).await?;
         }
     });
 
@@ -164,19 +164,19 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
         #(#imported)*
         #(#exported)*
 
-        impl ::keel::Module for #name {
+        impl ::rest_rs::Module for #name {
             fn register<'a>(
-                container: &'a mut ::keel::Container,
-                router: &'a mut ::keel::Router,
-            ) -> ::keel::BootFuture<'a, ::keel::Result<()>> {
+                container: &'a mut ::rest_rs::Container,
+                router: &'a mut ::rest_rs::Router,
+            ) -> ::rest_rs::BootFuture<'a, ::rest_rs::Result<()>> {
                 ::std::boxed::Box::pin(async move {
                     if !container.enter_module::<Self>() {
-                        return ::keel::Result::Ok(());
+                        return ::rest_rs::Result::Ok(());
                     }
-                    #(<#import_modules as ::keel::Module>::register(container, router).await?;)*
-                    #(<Self as ::keel::Has<#providers>>::resolve(container).await?;)*
+                    #(<#import_modules as ::rest_rs::Module>::register(container, router).await?;)*
+                    #(<Self as ::rest_rs::Has<#providers>>::resolve(container).await?;)*
                     #(#register_controllers)*
-                    ::keel::Result::Ok(())
+                    ::rest_rs::Result::Ok(())
                 })
             }
         }

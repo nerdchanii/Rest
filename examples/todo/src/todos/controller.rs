@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use keel::prelude::*;
+use rest_rs::prelude::*;
 
 use super::dto::{CreateTodo, ListQuery, Todo};
 use super::service::TodoService;

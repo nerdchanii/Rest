@@ -1,6 +1,6 @@
 use std::future::Future;
 
-use keel_http::{serve, App, IntoResponse, Next, Request, Result, Router};
+use rest_rs_http::{serve, App, IntoResponse, Next, Request, Result, Router};
 use tokio::net::ToSocketAddrs;
 
 use crate::{Container, Module};

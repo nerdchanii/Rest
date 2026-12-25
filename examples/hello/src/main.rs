@@ -1,6 +1,6 @@
 //! The core library on its own, without the framework.
 
-use keel_http::{middleware, serve, Json, Request, Result, Router};
+use rest_rs_http::{middleware, serve, Json, Request, Result, Router};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]

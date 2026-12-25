@@ -5,12 +5,12 @@ use http::StatusCode;
 
 use crate::response::{IntoResponse, Response};
 
-/// Result alias used across keel.
+/// Result alias used across Rest.rs.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 type Detail = Box<dyn std::error::Error + Send + Sync + 'static>;
 
-/// The single error type of keel.
+/// The single error type of Rest.rs.
 ///
 /// * `status` + `message` are sent to the client as JSON.
 /// * `detail` is only logged, never sent, so internals do not leak.

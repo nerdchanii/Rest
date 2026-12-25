@@ -1,6 +1,6 @@
 [package]
-name = "keel-macros"
-description = "Procedural macros for the keel framework."
+name = "rest-rs-macros"
+description = "Procedural macros for the rest-rs framework."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

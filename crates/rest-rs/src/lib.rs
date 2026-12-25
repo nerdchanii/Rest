@@ -1,4 +1,4 @@
-//! `keel` — a modular backend framework on top of [`keel_http`].
+//! `rest_rs` — a modular backend framework on top of [`rest_rs_http`].
 //!
 //! Applications are built from three attribute macros:
 //!
@@ -13,7 +13,7 @@
 //!
 //! ```
 //! use std::sync::Arc;
-//! use keel::prelude::*;
+//! use rest_rs::prelude::*;
 //!
 //! #[injectable]
 //! pub struct GreetService;
@@ -40,7 +40,7 @@
 //! #[module(providers(GreetService), controllers(GreetController))]
 //! pub struct AppModule;
 //!
-//! # async fn run() -> keel::Result<()> {
+//! # async fn run() -> rest_rs::Result<()> {
 //! Application::create::<AppModule>().await?.listen("127.0.0.1:3000").await
 //! # }
 //! ```
@@ -54,12 +54,12 @@ use std::sync::Arc;
 
 pub use application::Application;
 pub use container::Container;
-pub use keel_http as http;
-pub use keel_http::{
+pub use rest_rs_http as http;
+pub use rest_rs_http::{
     middleware, App, Error, IntoResponse, Json, Method, Next, Request, Response, Result, Router,
     StatusCode,
 };
-pub use keel_macros::{controller, injectable, module};
+pub use rest_rs_macros::{controller, injectable, module};
 
 /// A boxed future used while the application is being assembled at startup.
 pub type BootFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
@@ -141,7 +141,7 @@ pub trait Controller<M>: Sized {
 /// Return an [`Error`] to reject; use [`Request::insert`] to pass data on.
 ///
 /// ```
-/// use keel::prelude::*;
+/// use rest_rs::prelude::*;
 ///
 /// #[injectable]
 /// pub struct ApiKeyGuard;
@@ -157,7 +157,7 @@ pub trait Controller<M>: Sized {
 /// ```
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a guard",
-    note = "implement `keel::Guard` for `{Self}`"
+    note = "implement `rest_rs::Guard` for `{Self}`"
 )]
 pub trait Guard: Send + Sync + 'static {
     fn check(&self, req: &mut Request) -> impl Future<Output = Result<()>> + Send;

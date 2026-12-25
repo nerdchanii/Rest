@@ -1,6 +1,6 @@
 use std::sync::Mutex;
 
-use keel::prelude::*;
+use rest_rs::prelude::*;
 
 use super::dto::{CreateTodo, Todo};
 
