@@ -102,17 +102,28 @@ Application::create::<AppModule>()
 
 ```rust
 #[get("/report")]
-async fn report(&self) -> Result<Response> {
-    files::file("reports/latest.pdf").await
+async fn report(&self, req: Request) -> Result<Response> {
+    files::send(&req, "reports/latest.pdf").await
 }
 ```
 
-- `files::file`의 경로는 코드에서 정한 값이어야 합니다. 요청에서 받은 경로는 `files::dir`로 처리합니다.
+- 경로는 코드에서 정한 값이어야 합니다. 요청에서 받은 경로는 `files::dir`로 처리합니다.
+- 요청 없이 파일 전체를 보내려면 `files::file(path)`를 씁니다.
 
-### 아직 없는 것
+### 캐시 검증과 범위 요청
 
-- `etag` / `last-modified`와 조건부 요청(`304`)
-- 범위 요청(`range`). 동영상 탐색이나 이어받기에 필요합니다.
+`files::dir`와 `files::send`가 자동으로 처리합니다.
+
+| 요청 헤더 | 응답 |
+|---|---|
+| `if-none-match`, `if-modified-since` (클라이언트 사본이 최신) | `304`, 본문 없음 |
+| `range: bytes=0-99` | `206`, 해당 부분만 |
+| 범위가 파일 크기를 벗어남 | `416` |
+| 범위 여러 개 (`bytes=0-1,4-5`) | `200`, 파일 전체 |
+
+- 응답에 `etag`, `last-modified`, `accept-ranges: bytes`가 붙습니다.
+- `etag`는 파일 크기와 수정 시각으로 만듭니다. 내용을 해시하지 않습니다.
+- `cache-control`은 붙이지 않습니다. 필요하면 미들웨어로 추가합니다.
 - 파일이 많거나 트래픽이 크면 CDN이나 리버스 프록시가 정적 파일을 맡는 편이 낫습니다.
 
 ## 없는 경로 처리 (fallback)

@@ -54,6 +54,7 @@ mod application;
 mod aspect;
 mod container;
 pub mod env;
+pub mod schedule;
 pub mod validation;
 
 use std::future::Future;
@@ -67,7 +68,9 @@ pub use aspect::{Aspect, JoinPoint, Traced};
 pub use async_trait::async_trait;
 pub use container::Container;
 pub use rest_rs_http as http;
-pub use rest_rs_http::{blocking, files, sse, stream, Cookie, SameSite};
+pub use rest_rs_http::{
+    blocking, files, health, metrics, multipart, sse, stream, Cookie, SameSite,
+};
 pub use rest_rs_http::{
     middleware, App, Error, IntoResponse, Json, Method, Next, Request, Response, Result, Router,
     Server, StatusCode,

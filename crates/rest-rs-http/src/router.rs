@@ -214,7 +214,7 @@ impl Router {
     /// Conflicting or malformed routes are reported here, at startup,
     /// instead of misbehaving at request time.
     pub fn build(self) -> Result<App> {
-        let mut methods: Vec<(Method, matchit::Router<BoxHandler>)> = Vec::new();
+        let mut methods: Vec<(Method, matchit::Router<Matched>)> = Vec::new();
         for route in self.routes {
             let index = match methods
                 .iter()
@@ -228,7 +228,10 @@ impl Router {
             };
             methods[index]
                 .1
-                .insert(route.path.as_str(), route.handler)
+                .insert(
+                    route.path.as_str(),
+                    (route.handler, Arc::from(route.path.as_str())),
+                )
                 .map_err(|e| {
                     Error::internal(format!(
                         "invalid route `{} {}`: {e}",
@@ -248,8 +251,11 @@ impl Router {
     }
 }
 
+/// A route's handler and its pattern, e.g. `/todos/{id}`.
+type Matched = (BoxHandler, Arc<str>);
+
 struct RouteTable {
-    methods: Vec<(Method, matchit::Router<BoxHandler>)>,
+    methods: Vec<(Method, matchit::Router<Matched>)>,
     fallback: Option<BoxHandler>,
 }
 
@@ -275,8 +281,8 @@ impl RouteTable {
                 (matched.value.clone(), params)
             });
 
-        if let Some((handler, params)) = found {
-            req.set_params(params);
+        if let Some(((handler, pattern), params)) = found {
+            req.set_route(pattern, params);
             return handler(req);
         }
 

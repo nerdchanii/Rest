@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+futures-util.workspace = true
 rest-rs-http.workspace = true
 rest-rs-macros.workspace = true
 serde.workspace = true

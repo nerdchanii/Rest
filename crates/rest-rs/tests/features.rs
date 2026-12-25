@@ -780,3 +780,60 @@ async fn controllers_read_cookies_as_typed_arguments() {
         res.body_text()
     );
 }
+
+// ---------------------------------------------------------------- scheduler
+
+#[tokio::test(start_paused = true)]
+async fn scheduled_jobs_repeat_survive_failures_and_stop_on_shutdown() {
+    use rest_rs::schedule::Scheduler;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::Duration;
+
+    let runs = Arc::new(AtomicU32::new(0));
+    let scheduler = Scheduler::new();
+    let counter = runs.clone();
+    scheduler.every("flaky", Duration::from_secs(10), move || {
+        let counter = counter.clone();
+        async move {
+            match counter.fetch_add(1, Ordering::SeqCst) {
+                0 => Err("first run fails".to_owned()),
+                1 => panic!("second run panics"),
+                _ => Ok(()),
+            }
+        }
+    });
+
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        0,
+        "the first run comes one interval after scheduling"
+    );
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        3,
+        "a failure or panic does not cancel the schedule"
+    );
+
+    scheduler.shutdown().await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        3,
+        "nothing runs after shutdown"
+    );
+}
+
+#[injectable]
+pub struct Janitor {
+    pub scheduler: Arc<rest_rs::schedule::Scheduler>,
+}
+
+#[module(providers(rest_rs::schedule::Scheduler, Janitor))]
+pub struct JanitorModule;
+
+#[tokio::test]
+async fn the_scheduler_can_be_injected() {
+    assert!(Application::create::<JanitorModule>().await.is_ok());
+}

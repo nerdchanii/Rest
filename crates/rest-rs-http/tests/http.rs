@@ -835,3 +835,281 @@ async fn static_files_are_served_and_cannot_escape_the_directory() {
     let res = nested.handle(Request::get("/public")).await;
     assert_eq!(res.into_bytes().await.unwrap(), "<h1>home</h1>");
 }
+
+// ----------------------------------------------------- uploads, body stream
+
+fn multipart_body(boundary: &str, parts: &[(&str, Option<&str>, &[u8])]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for (name, file_name, content) in parts {
+        body.extend_from_slice(
+            format!("--{boundary}\r\ncontent-disposition: form-data; name=\"{name}\"").as_bytes(),
+        );
+        if let Some(file_name) = file_name {
+            body.extend_from_slice(
+                format!("; filename=\"{file_name}\"\r\ncontent-type: application/octet-stream")
+                    .as_bytes(),
+            );
+        }
+        body.extend_from_slice(b"\r\n\r\n");
+        body.extend_from_slice(content);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    body
+}
+
+#[tokio::test]
+async fn multipart_uploads_are_read_field_by_field() {
+    async fn upload(mut req: Request) -> Result<String> {
+        let mut form = req.multipart(64 * 1024)?;
+        let mut seen = Vec::new();
+        while let Some(mut field) = form.next_field().await? {
+            if field.file_name().is_some() {
+                let label = format!("{}={}", field.name(), field.file_name().unwrap());
+                let content_type = field.content_type().unwrap_or("").to_owned();
+                let mut size = 0;
+                while let Some(chunk) = field.chunk().await? {
+                    size += chunk.len();
+                }
+                seen.push(format!("{label}({content_type},{size})"));
+            } else {
+                seen.push(format!(
+                    "{}={}",
+                    field.name().to_owned(),
+                    field.text().await?
+                ));
+            }
+        }
+        Ok(seen.join(" "))
+    }
+    let app = Router::new().post("/upload", upload).build().unwrap();
+    let post = |body: Vec<u8>| {
+        Request::post("/upload")
+            .with_header("content-type", "multipart/form-data; boundary=XyZ")
+            .with_body(body)
+    };
+
+    let photo = vec![9u8; 20_000];
+    let body = multipart_body(
+        "XyZ",
+        &[
+            ("title", None, "휴가 사진".as_bytes()),
+            ("photo", Some("a.png"), &photo),
+        ],
+    );
+    let res = app.handle(post(body)).await;
+    assert_eq!(
+        res.body_text(),
+        "title=휴가 사진 photo=a.png(application/octet-stream,20000)"
+    );
+
+    // Over the limit given to `multipart`, even though it fits the router's body limit.
+    let too_big = vec![1u8; 100_000];
+    let res = app
+        .handle(post(multipart_body(
+            "XyZ",
+            &[("photo", Some("big.bin"), &too_big)],
+        )))
+        .await;
+    assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    let res = app
+        .handle(Request::post("/upload").with_json(&serde_json::json!({})))
+        .await;
+    assert_eq!(res.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+    let res = app.handle(post(b"--XyZ\r\nnot a part".to_vec())).await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn request_bodies_can_be_read_as_a_stream() {
+    use futures_util::StreamExt;
+
+    async fn count(mut req: Request) -> Result<String> {
+        let mut body = std::pin::pin!(req.body_stream(10));
+        let mut total = 0;
+        while let Some(chunk) = body.next().await {
+            total += chunk?.len();
+        }
+        Ok(total.to_string())
+    }
+    let app = Router::new().post("/", count).build().unwrap();
+    assert_eq!(
+        app.handle(Request::post("/").with_body("12345"))
+            .await
+            .body_text(),
+        "5"
+    );
+    assert_eq!(app.handle(Request::post("/")).await.body_text(), "0");
+    let res = app
+        .handle(Request::post("/").with_body("12345678901"))
+        .await;
+    assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+// --------------------------------------------------- file caching and ranges
+
+#[tokio::test]
+async fn files_support_conditional_and_range_requests() {
+    use rest_rs_http::files;
+
+    let temp = TempDir::new("ranges");
+    std::fs::write(temp.0.join("data.txt"), "0123456789").unwrap();
+    let app = Router::new()
+        .get("/{*path}", files::dir(&temp.0))
+        .build()
+        .unwrap();
+    let get = |headers: &[(&'static str, &str)]| {
+        headers
+            .iter()
+            .fold(Request::get("/data.txt"), |req, (name, value)| {
+                req.with_header(name, value)
+            })
+    };
+
+    let res = app.handle(get(&[])).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.headers["accept-ranges"], "bytes");
+    let etag = res.headers["etag"].to_str().unwrap().to_owned();
+    let modified = res.headers["last-modified"].to_str().unwrap().to_owned();
+    assert!(etag.starts_with("W/\""), "{etag}");
+
+    // The client's copy is current: no body is sent again.
+    for validator in [
+        ("if-none-match", etag.as_str()),
+        ("if-modified-since", modified.as_str()),
+    ] {
+        let res = app.handle(get(&[validator])).await;
+        assert_eq!(res.status, StatusCode::NOT_MODIFIED, "{validator:?}");
+        assert_eq!(res.headers["etag"], etag.as_str());
+        assert!(res.into_bytes().await.unwrap().is_empty());
+    }
+    assert_eq!(
+        app.handle(get(&[("if-none-match", "W/\"stale\"")]))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        app.handle(get(&[(
+            "if-modified-since",
+            "Thu, 01 Jan 1970 00:00:00 GMT"
+        )]))
+        .await
+        .status,
+        StatusCode::OK
+    );
+
+    for (range, expected, content_range) in [
+        ("bytes=2-5", "2345", "bytes 2-5/10"),
+        ("bytes=7-", "789", "bytes 7-9/10"),
+        ("bytes=-3", "789", "bytes 7-9/10"),
+        ("bytes=8-100", "89", "bytes 8-9/10"),
+    ] {
+        let res = app.handle(get(&[("range", range)])).await;
+        assert_eq!(res.status, StatusCode::PARTIAL_CONTENT, "{range}");
+        assert_eq!(res.headers["content-range"], content_range);
+        assert_eq!(
+            res.headers["content-length"],
+            expected.len().to_string().as_str()
+        );
+        assert_eq!(res.into_bytes().await.unwrap(), expected, "{range}");
+    }
+
+    let res = app.handle(get(&[("range", "bytes=10-")])).await;
+    assert_eq!(res.status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(res.headers["content-range"], "bytes */10");
+
+    // Several ranges at once are answered with the whole file.
+    let res = app.handle(get(&[("range", "bytes=0-1,4-5")])).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.into_bytes().await.unwrap(), "0123456789");
+}
+
+// ------------------------------------------------------- health and metrics
+
+#[tokio::test]
+async fn health_reports_are_up_only_when_every_check_passes() {
+    use rest_rs_http::health::Report;
+    use rest_rs_http::IntoResponse;
+
+    let res = Report::new().into_response();
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.body_text(), r#"{"checks":{},"status":"up"}"#);
+
+    let res = Report::new()
+        .check("database", Ok::<_, String>(()))
+        .check("cache", Ok::<_, String>(1))
+        .into_response();
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.headers["cache-control"], "no-store");
+
+    let res = Report::new()
+        .check("database", Err::<(), _>("password for user app rejected"))
+        .check("cache", Ok::<_, String>(()))
+        .into_response();
+    assert_eq!(res.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        res.body_text(),
+        r#"{"checks":{"cache":"up","database":"down"},"status":"down"}"#
+    );
+    assert!(
+        !res.body_text().contains("password"),
+        "failure details stay in the logs"
+    );
+}
+
+#[tokio::test]
+async fn metrics_are_labelled_by_route_pattern() {
+    use rest_rs_http::metrics::Metrics;
+
+    async fn find(req: Request) -> Result<String> {
+        let id: u32 = req.param("id")?;
+        Ok(format!("{id} via {}", req.route().unwrap_or("?")))
+    }
+    let metrics = Metrics::new();
+    let app = Router::new()
+        .middleware(metrics.middleware())
+        .get("/todos/{id}", find)
+        .get("/metrics", metrics.handler())
+        .build()
+        .unwrap();
+
+    assert_eq!(
+        app.handle(Request::get("/todos/1")).await.body_text(),
+        "1 via /todos/{id}"
+    );
+    app.handle(Request::get("/todos/2")).await;
+    app.handle(Request::get("/todos/not-a-number")).await;
+    app.handle(Request::get("/nowhere/1")).await;
+    app.handle(Request::get("/nowhere/2")).await;
+    app.handle(Request::new(
+        Method::from_bytes(b"BREW").unwrap(),
+        "/todos/1",
+    ))
+    .await;
+
+    let res = app.handle(Request::get("/metrics")).await;
+    assert!(res.headers["content-type"]
+        .to_str()
+        .unwrap()
+        .starts_with("text/plain; version=0.0.4"));
+    let text = res.body_text();
+    for line in [
+        r#"http_requests_total{method="GET",route="/todos/{id}",status="200"} 2"#,
+        r#"http_requests_total{method="GET",route="/todos/{id}",status="400"} 1"#,
+        r#"http_requests_total{method="GET",route="unmatched",status="404"} 2"#,
+        r#"http_requests_total{method="OTHER",route="unmatched",status="405"} 1"#,
+        r#"http_request_duration_seconds_bucket{method="GET",route="/todos/{id}",le="+Inf"} 3"#,
+        r#"http_request_duration_seconds_count{method="GET",route="/todos/{id}"} 3"#,
+        // The request for /metrics itself is still being handled.
+        "http_requests_in_flight 1",
+    ] {
+        assert!(text.contains(line), "missing `{line}` in:\n{text}");
+    }
+    assert!(
+        !text.contains("/todos/1"),
+        "raw paths must not become labels"
+    );
+}

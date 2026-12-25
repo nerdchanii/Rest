@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 use std::str::FromStr;
+use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use http::{Extensions, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
@@ -8,7 +9,11 @@ use hyper::body::Incoming;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
+use futures_util::stream::BoxStream;
+use futures_util::{Stream, StreamExt};
+
 use crate::error::{Error, Result};
+use crate::multipart::Multipart;
 
 pub(crate) const DEFAULT_BODY_LIMIT: usize = 2 * 1024 * 1024;
 
@@ -31,7 +36,13 @@ pub struct Request {
     body: Body,
     body_limit: usize,
     remote_addr: Option<SocketAddr>,
+    route: Option<Arc<str>>,
 }
+
+/// Filled in with the matched route pattern, for middleware that needs it
+/// after the request has moved on (metrics).
+#[derive(Clone, Default)]
+pub(crate) struct RouteSlot(pub(crate) Arc<Mutex<Option<Arc<str>>>>);
 
 impl Request {
     /// Build a request by hand. Mostly useful in tests with [`crate::App::handle`].
@@ -45,6 +56,7 @@ impl Request {
             body: Body::Empty,
             body_limit: DEFAULT_BODY_LIMIT,
             remote_addr: None,
+            route: None,
         }
     }
 
@@ -104,6 +116,12 @@ impl Request {
     /// A header as `&str`. `None` if missing or not valid UTF-8.
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.get(name)?.to_str().ok()
+    }
+
+    /// The pattern of the route that matched, e.g. `/todos/{id}`. `None` in
+    /// middleware (routing has not happened yet) and in a fallback.
+    pub fn route(&self) -> Option<&str> {
+        self.route.as_deref()
     }
 
     /// The address of the peer that opened the connection.
@@ -186,6 +204,63 @@ impl Request {
         }
     }
 
+    /// The body as a stream of chunks, for uploads too large to hold in
+    /// memory. At most `max_bytes` are read; past that the stream yields a
+    /// `413` error. The router's `body_limit` does not apply here.
+    ///
+    /// The body can be read once: after this, `bytes()` and `json()` see an
+    /// empty body.
+    pub fn body_stream(
+        &mut self,
+        max_bytes: u64,
+    ) -> impl Stream<Item = Result<Bytes>> + Send + 'static {
+        let too_large = || Error::new(StatusCode::PAYLOAD_TOO_LARGE, "request body too large");
+        let stream: BoxStream<'static, Result<Bytes>> =
+            match std::mem::replace(&mut self.body, Body::Empty) {
+                Body::Empty => Box::pin(futures_util::stream::empty()),
+                Body::Bytes(bytes) if bytes.len() as u64 > max_bytes => {
+                    Box::pin(futures_util::stream::once(async move { Err(too_large()) }))
+                }
+                Body::Bytes(bytes) => {
+                    Box::pin(futures_util::stream::once(async move { Ok(bytes) }))
+                }
+                Body::Incoming(incoming) => {
+                    let limit = usize::try_from(max_bytes).unwrap_or(usize::MAX);
+                    Box::pin(
+                        Limited::new(incoming, limit)
+                            .into_data_stream()
+                            .map(move |chunk| {
+                                chunk.map_err(|e| {
+                                    if e.downcast_ref::<LengthLimitError>().is_some() {
+                                        too_large()
+                                    } else {
+                                        Error::bad_request("failed to read request body")
+                                            .with_detail(e)
+                                    }
+                                })
+                            }),
+                    )
+                }
+            };
+        stream
+    }
+
+    /// The body as `multipart/form-data` (file uploads), read field by
+    /// field. At most `max_bytes` are read in total; past that reading fails
+    /// with `413`. A missing or wrong `content-type` is a `415`.
+    pub fn multipart(&mut self, max_bytes: u64) -> Result<Multipart> {
+        let boundary = self
+            .header("content-type")
+            .and_then(|content_type| multer::parse_boundary(content_type).ok())
+            .ok_or_else(|| {
+                Error::new(
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    "expected `content-type: multipart/form-data`",
+                )
+            })?;
+        Ok(Multipart::new(self.body_stream(max_bytes), boundary))
+    }
+
     /// The body deserialized from JSON into `T`. Failure is a `400`.
     ///
     /// A `content-type` that is present but not JSON is a `415`. Browsers
@@ -253,10 +328,18 @@ impl Request {
             body: Body::Incoming(body),
             body_limit,
             remote_addr,
+            route: None,
         }
     }
 
-    pub(crate) fn set_params(&mut self, params: Vec<(Box<str>, Box<str>)>) {
+    pub(crate) fn set_route(&mut self, pattern: Arc<str>, params: Vec<(Box<str>, Box<str>)>) {
+        if let Some(slot) = self.extension::<RouteSlot>() {
+            *slot
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(pattern.clone());
+        }
+        self.route = Some(pattern);
         self.params = params;
     }
 }
