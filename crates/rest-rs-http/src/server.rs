@@ -129,7 +129,7 @@ impl Server {
 
             let stream = tokio::select! {
                 accepted = listener.accept() => match accepted {
-                    Ok((stream, _)) => stream,
+                    Ok(accepted) => accepted,
                     Err(e) => {
                         // Usually "too many open files". Back off instead of spinning.
                         tracing::warn!(error = %e, "accept failed");
@@ -139,13 +139,16 @@ impl Server {
                 },
                 _ = &mut shutdown => break,
             };
+            let (stream, remote_addr) = stream;
             let _ = stream.set_nodelay(true);
 
             let app = self.app.clone();
             let service = service_fn(move |req: hyper::Request<Incoming>| {
                 let app = app.clone();
                 async move {
-                    let response = app.handle(Request::from_hyper(req, app.body_limit)).await;
+                    let response = app
+                        .handle(Request::from_hyper(req, app.body_limit, Some(remote_addr)))
+                        .await;
                     let body = match response.stream {
                         None => Either::Left(Full::new(response.body)),
                         Some(stream) => Either::Right(StreamBody::new(stream.map(|chunk| {

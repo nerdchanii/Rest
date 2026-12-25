@@ -45,6 +45,8 @@ cargo fmt --all
 - 연결 종료나 버퍼 비우기는 `Lifecycle::on_shutdown`에 두고, 모듈의 `lifecycle(...)`에 적는다.
 - 핸들러와 서비스에서 블로킹 코드(동기 I/O, `std::fs`, `std::thread::sleep`, 해시·이미지 같은 무거운 계산)는 `rest_rs::blocking(|| ..).await?`로 감싼다.
 - 락(`std::sync::Mutex`)을 잡은 채 `.await`하지 않는다.
+- 쿠키는 `Cookie::new`의 기본값(`HttpOnly`, `Secure`, `SameSite=Lax`)을 유지한다. 끄려면 이유가 있어야 한다.
+- 요청에서 받은 경로로 파일을 열지 않는다. `files::dir`를 쓴다. 요청에서 받은 주소로 리다이렉트하지 않는다.
 - 스트리밍/SSE를 보내는 태스크는 `send`가 실패하면 즉시 멈춘다. 클라이언트가 끊긴 것이다.
 - 로그인 사용자 같은 요청별 값은 provider에 저장하지 않는다. `req.insert`와 `#[ext]`를 쓴다.
 

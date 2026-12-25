@@ -715,3 +715,68 @@ async fn a_controller_can_return_an_event_stream() {
         "data: 1\n\ndata: 2\n\ndata: 3\n\n"
     );
 }
+
+// ------------------------------------------------------------------ cookies
+
+#[injectable]
+pub struct SessionController;
+
+#[controller("/session")]
+impl SessionController {
+    #[post]
+    async fn start(&self) -> Response {
+        Response::no_content().with_cookie(rest_rs::Cookie::new("visits", "41"))
+    }
+
+    #[get]
+    async fn read(
+        &self,
+        #[cookie("visits")] visits: u32,
+        #[cookie("theme")] theme: Option<String>,
+    ) -> String {
+        format!("{} {}", visits + 1, theme.unwrap_or_else(|| "light".into()))
+    }
+}
+
+#[module(controllers(SessionController))]
+pub struct SessionModule;
+
+#[tokio::test]
+async fn controllers_read_cookies_as_typed_arguments() {
+    let app = Application::create::<SessionModule>()
+        .await
+        .unwrap()
+        .build()
+        .unwrap();
+
+    let res = app.handle(Request::post("/session")).await;
+    assert!(res.headers["set-cookie"]
+        .to_str()
+        .unwrap()
+        .starts_with("visits=41; "));
+
+    let res = app
+        .handle(Request::get("/session").with_header("cookie", "visits=41; theme=dark"))
+        .await;
+    assert_eq!(res.body_text(), "42 dark");
+    let res = app
+        .handle(Request::get("/session").with_header("cookie", "visits=41"))
+        .await;
+    assert_eq!(res.body_text(), "42 light");
+
+    let res = app.handle(Request::get("/session")).await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+    assert!(
+        res.body_text().contains("missing cookie `visits`"),
+        "{}",
+        res.body_text()
+    );
+    let res = app
+        .handle(Request::get("/session").with_header("cookie", "visits=many"))
+        .await;
+    assert!(
+        res.body_text().contains("invalid cookie `visits`"),
+        "{}",
+        res.body_text()
+    );
+}

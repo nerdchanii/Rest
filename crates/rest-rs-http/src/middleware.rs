@@ -264,6 +264,162 @@ pub fn concurrency_limit(
     }
 }
 
+/// Add the response headers browsers use to block common attacks.
+///
+/// | header | effect |
+/// |---|---|
+/// | `x-content-type-options: nosniff` | the browser trusts `content-type` and does not guess |
+/// | `x-frame-options: DENY` | the page cannot be shown inside another site's frame (clickjacking) |
+/// | `referrer-policy: no-referrer` | URLs are not leaked to other sites |
+/// | `strict-transport-security` | the browser uses HTTPS only, for a year |
+/// | `cross-origin-resource-policy: same-origin` | other sites cannot embed the responses |
+///
+/// A header the handler already set is left alone. For an HTML site also set
+/// a `content-security-policy` that fits its scripts and styles.
+pub async fn security_headers(req: Request, next: Next) -> Response {
+    const HEADERS: [(HeaderName, &str); 5] = [
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::X_FRAME_OPTIONS, "DENY"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (
+            header::STRICT_TRANSPORT_SECURITY,
+            "max-age=31536000; includeSubDomains",
+        ),
+        (
+            HeaderName::from_static("cross-origin-resource-policy"),
+            "same-origin",
+        ),
+    ];
+    let mut response = next.run(req).await;
+    for (name, value) in HEADERS {
+        if !response.headers.contains_key(&name) {
+            response
+                .headers
+                .insert(name, HeaderValue::from_static(value));
+        }
+    }
+    response
+}
+
+/// How many requests one client may make in a window of time.
+///
+/// ```
+/// use std::time::Duration;
+/// use rest_rs_http::middleware::{rate_limit, RateLimit};
+/// use rest_rs_http::Router;
+///
+/// let router = Router::new().middleware(rate_limit(RateLimit::new(100, Duration::from_secs(60))));
+/// ```
+///
+/// Clients are told apart by connection address. Behind a reverse proxy
+/// every request comes from the proxy, so call [`RateLimit::behind_proxy`].
+///
+/// Counts live in this process: with several instances each one counts on
+/// its own.
+pub struct RateLimit {
+    max: u32,
+    window: Duration,
+    key: KeyFn,
+}
+
+type KeyFn = Arc<dyn Fn(&Request) -> Option<String> + Send + Sync>;
+
+/// Past this many tracked clients, expired entries are swept.
+const SWEEP_THRESHOLD: usize = 10_000;
+
+impl RateLimit {
+    /// At most `max` requests per `window` for each client.
+    pub fn new(max: u32, window: Duration) -> Self {
+        Self {
+            max: max.max(1),
+            window,
+            key: Arc::new(|req| req.remote_addr().map(|addr| addr.ip().to_string())),
+        }
+    }
+
+    /// Identify clients by the last address in `x-forwarded-for`: the one
+    /// your own proxy appended. Use this only when every request really
+    /// passes through that proxy, otherwise clients can forge the header.
+    pub fn behind_proxy(self) -> Self {
+        self.by(|req| {
+            let forwarded = req.header("x-forwarded-for")?;
+            let last = forwarded.rsplit(',').next()?.trim();
+            (!last.is_empty()).then(|| last.to_owned())
+        })
+    }
+
+    /// Identify clients your own way, e.g. by API key or user id. Requests
+    /// for which `key` returns `None` share one bucket.
+    pub fn by(mut self, key: impl Fn(&Request) -> Option<String> + Send + Sync + 'static) -> Self {
+        self.key = Arc::new(key);
+        self
+    }
+}
+
+/// Answer `429 Too Many Requests` once a client exceeds `limit`.
+///
+/// Every response carries `x-ratelimit-limit` and `x-ratelimit-remaining`;
+/// a refusal also carries `retry-after`.
+pub fn rate_limit(
+    limit: RateLimit,
+) -> impl Fn(Request, Next) -> BoxFuture<'static, Response> + Send + Sync + 'static {
+    struct Window {
+        started: tokio::time::Instant,
+        count: u32,
+    }
+    let RateLimit { max, window, key } = limit;
+    let clients: Arc<std::sync::Mutex<std::collections::HashMap<String, Window>>> = Arc::default();
+
+    move |req, next| {
+        let client = key(&req).unwrap_or_default();
+        let now = tokio::time::Instant::now();
+        let (count, retry_after) = {
+            let mut clients = clients
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if clients.len() >= SWEEP_THRESHOLD {
+                clients.retain(|_, entry| now.duration_since(entry.started) < window);
+            }
+            let entry = clients.entry(client).or_insert(Window {
+                started: now,
+                count: 0,
+            });
+            if now.duration_since(entry.started) >= window {
+                *entry = Window {
+                    started: now,
+                    count: 0,
+                };
+            }
+            entry.count = entry.count.saturating_add(1);
+            (
+                entry.count,
+                window.saturating_sub(now.duration_since(entry.started)),
+            )
+        };
+
+        Box::pin(async move {
+            let mut response = if count > max {
+                Error::too_many_requests("too many requests")
+                    .into_response()
+                    .with_header(
+                        header::RETRY_AFTER,
+                        HeaderValue::from(retry_after.as_secs().max(1)),
+                    )
+            } else {
+                next.run(req).await
+            };
+            response
+                .headers
+                .insert("x-ratelimit-limit", HeaderValue::from(max));
+            response.headers.insert(
+                "x-ratelimit-remaining",
+                HeaderValue::from(max.saturating_sub(count)),
+            );
+            response
+        })
+    }
+}
+
 /// Bodies smaller than this are not worth compressing.
 const MIN_COMPRESSED_SIZE: usize = 1024;
 

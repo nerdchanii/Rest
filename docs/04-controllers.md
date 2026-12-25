@@ -54,6 +54,8 @@ impl TodoController {
 | `#[body] input: T` | JSON 본문 (`T: Deserialize`) | `400` |
 | `#[header("x-tenant")] t: T` | 헤더 (`T: FromStr`) | `400` |
 | `#[header("x-trace")] t: Option<T>` | 없어도 되는 헤더 | 값이 잘못됐을 때만 `400` |
+| `#[cookie("session")] s: T` | 쿠키 (`T: FromStr`) | `400` |
+| `#[cookie("theme")] t: Option<T>` | 없어도 되는 쿠키 | 값이 잘못됐을 때만 `400` |
 | `#[ext] user: T` | 가드/미들웨어가 넣은 값 | `500` (가드를 안 붙인 경우) |
 | `req: Request` | 요청 전체 | |
 

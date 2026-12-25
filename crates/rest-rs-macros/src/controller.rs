@@ -15,7 +15,7 @@ const METHODS: [(&str, &str); 5] = [
     ("patch", "PATCH"),
     ("delete", "DELETE"),
 ];
-const SOURCES: [&str; 5] = ["param", "query", "body", "header", "ext"];
+const SOURCES: [&str; 6] = ["param", "query", "body", "header", "cookie", "ext"];
 
 struct Args {
     prefix: LitStr,
@@ -64,6 +64,7 @@ enum Source {
     Query { validate: bool },
     Body { validate: bool },
     Header(LitStr),
+    Cookie(LitStr),
     Ext,
     Request,
 }
@@ -205,28 +206,39 @@ fn expand_route(
                 extract.push(quote!(let #var: #ty = __req.query()?; #check));
                 call_args.push(quote!(#var));
             }
-            Source::Header(name) => {
-                let lowercase = name.value().to_ascii_lowercase();
+            source @ (Source::Header(_) | Source::Cookie(_)) => {
+                let is_cookie = matches!(source, Source::Cookie(_));
+                let (Source::Header(name) | Source::Cookie(name)) = source else {
+                    unreachable!()
+                };
+                let (kind, name, lookup) = if is_cookie {
+                    let name = name.value();
+                    ("cookie", name.clone(), quote!(__req.cookie(#name)))
+                } else {
+                    let name = name.value().to_ascii_lowercase();
+                    (
+                        "header",
+                        name.clone(),
+                        quote!(__req.header(#name).map(::std::string::ToString::to_string)),
+                    )
+                };
+                let missing = format!("missing {kind} `{name}`");
+                let invalid = format!("invalid {kind} `{name}`");
                 if is_option(ty) {
                     extract.push(quote! {
-                        let #var: #ty = match __req.header(#lowercase) {
+                        let #var: #ty = match #lookup {
                             ::std::option::Option::Some(raw) => ::std::option::Option::Some(raw.parse().map_err(|_| {
-                                ::rest_rs::Error::bad_request(::std::concat!("invalid header `", #lowercase, "`"))
+                                ::rest_rs::Error::bad_request(#invalid)
                             })?),
                             ::std::option::Option::None => ::std::option::Option::None,
                         };
                     });
                 } else {
                     extract.push(quote! {
-                        let #var: #ty = __req
-                            .header(#lowercase)
-                            .ok_or_else(|| {
-                                ::rest_rs::Error::bad_request(::std::concat!("missing header `", #lowercase, "`"))
-                            })?
+                        let #var: #ty = #lookup
+                            .ok_or_else(|| ::rest_rs::Error::bad_request(#missing))?
                             .parse()
-                            .map_err(|_| {
-                                ::rest_rs::Error::bad_request(::std::concat!("invalid header `", #lowercase, "`"))
-                            })?;
+                            .map_err(|_| ::rest_rs::Error::bad_request(#invalid))?;
                     });
                 }
                 call_args.push(quote!(#var));
@@ -366,6 +378,9 @@ fn take_source(attrs: &mut Vec<Attribute>, pat: &Pat, ty: &Type) -> Result<Sourc
             "header" => Source::Header(attr.parse_args::<LitStr>().map_err(|_| {
                 Error::new(attr.span(), "name the header: `#[header(\"x-api-key\")]`")
             })?),
+            "cookie" => Source::Cookie(attr.parse_args::<LitStr>().map_err(|_| {
+                Error::new(attr.span(), "name the cookie: `#[cookie(\"session\")]`")
+            })?),
             _ => Source::Ext,
         });
     }
@@ -380,7 +395,7 @@ fn take_source(attrs: &mut Vec<Attribute>, pat: &Pat, ty: &Type) -> Result<Sourc
     }
     Err(Error::new(
         pat.span(),
-        "say where this argument comes from: `#[param]`, `#[query]`, `#[body]`, `#[header(\"name\")]` or `#[ext]` \
+        "say where this argument comes from: `#[param]`, `#[query]`, `#[body]`, `#[header(\"name\")]`, `#[cookie(\"name\")]` or `#[ext]` \
          (or take `req: Request`)",
     ))
 }

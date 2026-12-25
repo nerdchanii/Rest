@@ -496,3 +496,342 @@ async fn blocking_work_does_not_stall_other_requests() {
     assert_eq!(res.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(!res.body_text().contains("blew up"));
 }
+
+// ------------------------------------------------- cookies, auth, helpers
+
+#[tokio::test]
+async fn cookies_round_trip_between_response_and_request() {
+    use rest_rs_http::{Cookie, SameSite};
+
+    async fn login(_req: Request) -> Response {
+        Response::redirect("/me")
+            .with_cookie(
+                Cookie::new("session", "id with spaces; and=symbols")
+                    .max_age(Duration::from_secs(60)),
+            )
+            .with_cookie(
+                Cookie::new("theme", "dark")
+                    .http_only(false)
+                    .same_site(SameSite::Strict),
+            )
+    }
+    async fn me(req: Request) -> Result<String> {
+        req.cookie("session")
+            .ok_or_else(|| rest_rs_http::Error::unauthorized("sign in first"))
+    }
+    async fn logout(_req: Request) -> Response {
+        Response::no_content().with_cookie(Cookie::removal("session"))
+    }
+    let app = Router::new()
+        .post("/login", login)
+        .get("/me", me)
+        .post("/logout", logout)
+        .build()
+        .unwrap();
+
+    let res = app.handle(Request::post("/login")).await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    assert_eq!(res.headers["location"], "/me");
+    let cookies: Vec<&str> = res
+        .headers
+        .get_all("set-cookie")
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .collect();
+    assert_eq!(cookies.len(), 2, "one set-cookie header per cookie");
+    assert!(
+        cookies[0].ends_with("; Path=/; Max-Age=60; HttpOnly; Secure; SameSite=Lax"),
+        "{}",
+        cookies[0]
+    );
+    assert_eq!(cookies[1], "theme=dark; Path=/; Secure; SameSite=Strict");
+
+    // The browser sends back `name=value` pairs.
+    let pair = cookies[0].split(';').next().unwrap();
+    let res = app
+        .handle(Request::get("/me").with_header("cookie", &format!("theme=dark; {pair}")))
+        .await;
+    assert_eq!(res.body_text(), "id with spaces; and=symbols");
+    assert_eq!(
+        app.handle(Request::get("/me")).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let res = app.handle(Request::post("/logout")).await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT);
+    assert!(res.headers["set-cookie"]
+        .to_str()
+        .unwrap()
+        .contains("Max-Age=0"));
+}
+
+#[tokio::test]
+async fn bearer_tokens_and_response_helpers() {
+    let with_auth = |value: &str| Request::get("/").with_header("authorization", value);
+    assert_eq!(with_auth("Bearer abc.def").bearer_token(), Some("abc.def"));
+    assert_eq!(with_auth("bearer abc").bearer_token(), Some("abc"));
+    assert_eq!(with_auth("Basic dXNlcg==").bearer_token(), None);
+    assert_eq!(with_auth("Bearer ").bearer_token(), None);
+    assert_eq!(Request::get("/").bearer_token(), None);
+
+    let res = Response::html("<h1>hi</h1>");
+    assert_eq!(res.headers["content-type"], "text/html; charset=utf-8");
+
+    let res = Response::created("/todos/7", &serde_json::json!({ "id": 7 }));
+    assert_eq!(res.status, StatusCode::CREATED);
+    assert_eq!(res.headers["location"], "/todos/7");
+    assert_eq!(res.body_text(), r#"{"id":7}"#);
+
+    assert_eq!(
+        Response::redirect_permanent("/new").status,
+        StatusCode::PERMANENT_REDIRECT
+    );
+    // A location that would split the header is refused, not sent.
+    let res = Response::redirect("/a\r\nset-cookie: forged=1");
+    assert_eq!(res.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!res.headers.contains_key("location"));
+}
+
+#[tokio::test]
+async fn fallback_replaces_the_default_404_only() {
+    let app = Router::new()
+        .middleware(request_id)
+        .get("/known", |_req: Request| async { "known" })
+        .fallback(|req: Request| async move {
+            (StatusCode::NOT_FOUND, format!("nothing at {}", req.path()))
+        })
+        .build()
+        .unwrap();
+
+    let res = app.handle(Request::get("/missing/page")).await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+    assert_eq!(res.body_text(), "nothing at /missing/page");
+    assert!(
+        res.headers.contains_key("x-request-id"),
+        "middleware wraps the fallback"
+    );
+
+    assert_eq!(
+        app.handle(Request::get("/known")).await.body_text(),
+        "known"
+    );
+    assert_eq!(
+        app.handle(Request::post("/known")).await.status,
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+}
+
+// ------------------------------------------------------- security, limits
+
+#[tokio::test]
+async fn security_headers_are_added_without_overriding_the_handler() {
+    use rest_rs_http::middleware::security_headers;
+
+    async fn framed(_req: Request) -> Response {
+        Response::text("embeddable").with_header(
+            header::X_FRAME_OPTIONS,
+            HeaderValue::from_static("SAMEORIGIN"),
+        )
+    }
+    let app = Router::new()
+        .middleware(security_headers)
+        .get("/", |_req: Request| async { "ok" })
+        .get("/framed", framed)
+        .build()
+        .unwrap();
+
+    let res = app.handle(Request::get("/")).await;
+    assert_eq!(res.headers["x-content-type-options"], "nosniff");
+    assert_eq!(res.headers["x-frame-options"], "DENY");
+    assert_eq!(res.headers["referrer-policy"], "no-referrer");
+    assert_eq!(res.headers["cross-origin-resource-policy"], "same-origin");
+    assert!(res.headers["strict-transport-security"]
+        .to_str()
+        .unwrap()
+        .starts_with("max-age=31536000"));
+
+    assert_eq!(
+        app.handle(Request::get("/framed")).await.headers["x-frame-options"],
+        "SAMEORIGIN"
+    );
+    // Error responses are covered too.
+    assert_eq!(
+        app.handle(Request::get("/missing")).await.headers["x-content-type-options"],
+        "nosniff"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn rate_limit_counts_per_client_and_resets_after_the_window() {
+    use rest_rs_http::middleware::{rate_limit, RateLimit};
+
+    let app = Router::new()
+        .middleware(rate_limit(RateLimit::new(2, Duration::from_secs(60))))
+        .get("/", |_req: Request| async { "ok" })
+        .build()
+        .unwrap();
+    let from = |ip: &str| Request::get("/").with_remote_addr(format!("{ip}:5000").parse().unwrap());
+
+    let res = app.handle(from("10.0.0.1")).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.headers["x-ratelimit-limit"], "2");
+    assert_eq!(res.headers["x-ratelimit-remaining"], "1");
+    assert_eq!(
+        app.handle(from("10.0.0.1")).await.headers["x-ratelimit-remaining"],
+        "0"
+    );
+
+    tokio::time::advance(Duration::from_secs(20)).await;
+    let res = app.handle(from("10.0.0.1")).await;
+    assert_eq!(res.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(res.headers["retry-after"], "40");
+    assert_eq!(res.headers["x-ratelimit-remaining"], "0");
+
+    // Another client is unaffected.
+    assert_eq!(app.handle(from("10.0.0.2")).await.status, StatusCode::OK);
+
+    // A new window starts once the first one has passed.
+    tokio::time::advance(Duration::from_secs(41)).await;
+    assert_eq!(app.handle(from("10.0.0.1")).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn rate_limit_can_identify_clients_by_proxy_header_or_custom_key() {
+    use rest_rs_http::middleware::{rate_limit, RateLimit};
+
+    let behind_proxy = Router::new()
+        .middleware(rate_limit(
+            RateLimit::new(1, Duration::from_secs(60)).behind_proxy(),
+        ))
+        .get("/", |_req: Request| async { "ok" })
+        .build()
+        .unwrap();
+    // The client controls everything but the last entry, which the proxy appends.
+    let via = |forwarded: &str| Request::get("/").with_header("x-forwarded-for", forwarded);
+    assert_eq!(
+        behind_proxy
+            .handle(via("1.1.1.1, 203.0.113.9"))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        behind_proxy
+            .handle(via("9.9.9.9, 203.0.113.9"))
+            .await
+            .status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "a forged first entry must not grant a fresh allowance"
+    );
+    assert_eq!(
+        behind_proxy
+            .handle(via("1.1.1.1, 203.0.113.10"))
+            .await
+            .status,
+        StatusCode::OK
+    );
+
+    let by_key = Router::new()
+        .middleware(rate_limit(
+            RateLimit::new(1, Duration::from_secs(60))
+                .by(|req| req.header("x-api-key").map(str::to_owned)),
+        ))
+        .get("/", |_req: Request| async { "ok" })
+        .build()
+        .unwrap();
+    let key = |key: &str| Request::get("/").with_header("x-api-key", key);
+    assert_eq!(by_key.handle(key("a")).await.status, StatusCode::OK);
+    assert_eq!(
+        by_key.handle(key("a")).await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(by_key.handle(key("b")).await.status, StatusCode::OK);
+}
+
+// ------------------------------------------------------------------ files
+
+/// A fresh directory under the system temp dir, removed on drop.
+struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("rest-rs-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[tokio::test]
+async fn static_files_are_served_and_cannot_escape_the_directory() {
+    use rest_rs_http::files;
+
+    let temp = TempDir::new("files");
+    let public = temp.0.join("public");
+    std::fs::create_dir_all(public.join("css")).unwrap();
+    std::fs::write(public.join("index.html"), "<h1>home</h1>").unwrap();
+    std::fs::write(public.join("css/site.css"), "body { margin: 0 }").unwrap();
+    std::fs::write(public.join(".env"), "SECRET=1").unwrap();
+    std::fs::write(public.join("big.bin"), vec![7u8; 300_000]).unwrap();
+    std::fs::write(temp.0.join("secret.txt"), "outside the root").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(temp.0.join("secret.txt"), public.join("link.txt")).unwrap();
+
+    let app = Router::new()
+        .get("/assets/{*path}", files::dir(&public))
+        .build()
+        .unwrap();
+
+    let res = app.handle(Request::get("/assets/css/site.css")).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.headers["content-type"], "text/css; charset=utf-8");
+    assert_eq!(res.headers["content-length"], "18");
+    assert_eq!(res.into_bytes().await.unwrap(), "body { margin: 0 }");
+
+    // Larger than one chunk: streamed in pieces, complete on arrival.
+    let res = app.handle(Request::get("/assets/big.bin")).await;
+    assert!(res.is_streaming());
+    assert_eq!(res.headers["content-type"], "application/octet-stream");
+    assert_eq!(res.into_bytes().await.unwrap().len(), 300_000);
+
+    // HEAD keeps the headers and sends no body.
+    let res = app
+        .handle(Request::new(Method::HEAD, "/assets/big.bin"))
+        .await;
+    assert_eq!(res.headers["content-length"], "300000");
+    assert!(res.into_bytes().await.unwrap().is_empty());
+
+    for blocked in [
+        "/assets/missing.txt",
+        "/assets/.env",
+        "/assets/../secret.txt",
+        "/assets/%2e%2e/secret.txt",
+        "/assets/css/..%2f..%2fsecret.txt",
+        "/assets/link.txt",
+    ] {
+        let res = app.handle(Request::get(blocked)).await;
+        assert_eq!(res.status, StatusCode::NOT_FOUND, "{blocked}");
+    }
+
+    // A single file, and a directory's index.html.
+    let res = files::file(public.join("index.html")).await.unwrap();
+    assert_eq!(res.headers["content-type"], "text/html; charset=utf-8");
+    assert_eq!(res.into_bytes().await.unwrap(), "<h1>home</h1>");
+    assert!(
+        files::file(&public).await.is_err(),
+        "a directory is not a file"
+    );
+
+    let nested = Router::new()
+        .get("/{*path}", files::dir(&temp.0))
+        .build()
+        .unwrap();
+    let res = nested.handle(Request::get("/public")).await;
+    assert_eq!(res.into_bytes().await.unwrap(), "<h1>home</h1>");
+}

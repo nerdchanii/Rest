@@ -6,6 +6,7 @@ use http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
+use crate::cookie::Cookie;
 use crate::error::{Error, Result};
 
 pub(crate) type BodyStream = Pin<Box<dyn Stream<Item = Result<Bytes>> + Send>>;
@@ -64,6 +65,63 @@ impl Response {
                 )
                 .with_body(body),
             Err(e) => Error::internal(e).into_response(),
+        }
+    }
+
+    /// `200 OK` with a `text/html` body.
+    pub fn html(body: impl Into<Bytes>) -> Self {
+        Self::new(StatusCode::OK)
+            .with_header(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/html; charset=utf-8"),
+            )
+            .with_body(body)
+    }
+
+    /// `204 No Content`.
+    pub fn no_content() -> Self {
+        Self::new(StatusCode::NO_CONTENT)
+    }
+
+    /// `201 Created` pointing at the new resource, with `body` as JSON.
+    pub fn created<T: Serialize + ?Sized>(location: &str, body: &T) -> Self {
+        Self::json(body)
+            .with_status(StatusCode::CREATED)
+            .with_location(location)
+    }
+
+    /// `303 See Other`: the client should `GET` `location`. The usual answer
+    /// to a form post or a login.
+    ///
+    /// Never pass a location taken from the request without checking it
+    /// against a list of allowed targets (open redirect).
+    pub fn redirect(location: &str) -> Self {
+        Self::new(StatusCode::SEE_OTHER).with_location(location)
+    }
+
+    /// `308 Permanent Redirect`: the resource moved for good; the method and
+    /// body are kept.
+    pub fn redirect_permanent(location: &str) -> Self {
+        Self::new(StatusCode::PERMANENT_REDIRECT).with_location(location)
+    }
+
+    /// An invalid location (one with a line break, say) becomes a `500`
+    /// instead of a malformed header.
+    fn with_location(self, location: &str) -> Self {
+        match HeaderValue::from_str(location) {
+            Ok(value) => self.with_header(header::LOCATION, value),
+            Err(_) => Error::internal("invalid redirect location").into_response(),
+        }
+    }
+
+    /// Add a `set-cookie` header. Call it once per cookie.
+    pub fn with_cookie(mut self, cookie: Cookie) -> Self {
+        match HeaderValue::from_str(&cookie.encode()) {
+            Ok(value) => {
+                self.headers.append(header::SET_COOKIE, value);
+                self
+            }
+            Err(_) => Error::internal("cookie could not be encoded").into_response(),
         }
     }
 

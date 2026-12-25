@@ -64,6 +64,8 @@ Application::create::<AppModule>()
 | `timeout(Duration)` | 시간이 넘으면 `503` |
 | `cors(Cors)` | preflight 응답과 CORS 헤더. 기본은 모든 출처 차단 |
 | `compression` | 클라이언트가 gzip을 받으면 응답 본문을 압축 |
+| `security_headers` | 브라우저 보안 헤더 추가 ([설명](13-web-essentials.md)) |
+| `rate_limit(RateLimit)` | 클라이언트별 요청 수 초과 시 `429` ([설명](13-web-essentials.md)) |
 | `concurrency_limit(n)` | 동시 요청이 `n`을 넘으면 `503` ([동시성 모델](12-concurrency.md)) |
 
 - `request_id`를 `logger`보다 먼저 추가해야 로그에 ID가 찍힙니다.

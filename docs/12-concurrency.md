@@ -102,6 +102,7 @@ Application::create::<AppModule>()
 | `middleware::concurrency_limit(n)` | 즉시 `503` + `retry-after: 1` | 제한 없음 |
 | `Server::max_connections(n)` | 새 연결이 OS 대기열에서 기다림 | 제한 없음 |
 | `middleware::timeout(d)` | `503` | 제한 없음 |
+| `middleware::rate_limit(..)` | 클라이언트별 `429` | 제한 없음 |
 | `Router::body_limit(bytes)` | `413` | 2 MiB |
 
 - `concurrency_limit`은 가장 느린 공유 자원에 맞춥니다. 예: DB 커넥션 풀 크기의 몇 배.

@@ -92,6 +92,7 @@ pub struct Router {
     routes: Vec<Route>,
     middleware: Vec<BoxMiddleware>,
     body_limit: usize,
+    fallback: Option<BoxHandler>,
 }
 
 impl Default for Router {
@@ -122,6 +123,7 @@ impl Router {
             routes: Vec::new(),
             middleware: Vec::new(),
             body_limit: DEFAULT_BODY_LIMIT,
+            fallback: None,
         }
     }
 
@@ -189,6 +191,24 @@ impl Router {
         self
     }
 
+    /// Handle requests that match no route, instead of the default `404`.
+    ///
+    /// Useful for a custom "not found" body or for serving a single-page
+    /// app's `index.html`. A known path with the wrong method still gets
+    /// `405`. Middleware runs around the fallback like around any route.
+    pub fn fallback<H, Fut, R>(mut self, handler: H) -> Self
+    where
+        H: Fn(Request) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = R> + Send + 'static,
+        R: IntoResponse,
+    {
+        self.fallback = Some(Arc::new(move |req| {
+            let response = handler(req);
+            Box::pin(async move { response.await.into_response() })
+        }));
+        self
+    }
+
     /// Validate all routes and produce the runnable [`App`].
     ///
     /// Conflicting or malformed routes are reported here, at startup,
@@ -216,7 +236,10 @@ impl Router {
                     ))
                 })?;
         }
-        let table = Arc::new(RouteTable { methods });
+        let table = Arc::new(RouteTable {
+            methods,
+            fallback: self.fallback,
+        });
         let endpoint: BoxHandler = Arc::new(move |req| table.dispatch(req));
         Ok(App {
             handler: wrap(self.middleware, endpoint),
@@ -227,6 +250,7 @@ impl Router {
 
 struct RouteTable {
     methods: Vec<(Method, matchit::Router<BoxHandler>)>,
+    fallback: Option<BoxHandler>,
 }
 
 impl RouteTable {
@@ -270,6 +294,9 @@ impl RouteTable {
             .map(|(method, _)| method.as_str())
             .collect();
         let response = if allowed.is_empty() {
+            if let Some(fallback) = &self.fallback {
+                return fallback(req);
+            }
             Error::not_found("route not found").into_response()
         } else {
             let allow = HeaderValue::from_str(&allowed.join(", "))

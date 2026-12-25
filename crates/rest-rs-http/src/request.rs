@@ -1,3 +1,4 @@
+use std::net::SocketAddr;
 use std::str::FromStr;
 
 use bytes::Bytes;
@@ -29,6 +30,7 @@ pub struct Request {
     params: Vec<(Box<str>, Box<str>)>,
     body: Body,
     body_limit: usize,
+    remote_addr: Option<SocketAddr>,
 }
 
 impl Request {
@@ -42,6 +44,7 @@ impl Request {
             params: Vec::new(),
             body: Body::Empty,
             body_limit: DEFAULT_BODY_LIMIT,
+            remote_addr: None,
         }
     }
 
@@ -74,6 +77,12 @@ impl Request {
         self
     }
 
+    /// Builder: set the address the request came from.
+    pub fn with_remote_addr(mut self, addr: SocketAddr) -> Self {
+        self.remote_addr = Some(addr);
+        self
+    }
+
     /// Builder: set a raw body.
     pub fn with_body(mut self, body: impl Into<Bytes>) -> Self {
         self.body = Body::Bytes(body.into());
@@ -95,6 +104,30 @@ impl Request {
     /// A header as `&str`. `None` if missing or not valid UTF-8.
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.get(name)?.to_str().ok()
+    }
+
+    /// The address of the peer that opened the connection.
+    ///
+    /// Behind a reverse proxy or load balancer this is the proxy, not the
+    /// end user. `None` for requests built by hand.
+    pub fn remote_addr(&self) -> Option<SocketAddr> {
+        self.remote_addr
+    }
+
+    /// A cookie sent by the client, percent-decoded.
+    pub fn cookie(&self, name: &str) -> Option<String> {
+        self.headers
+            .get_all(http::header::COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .find_map(|value| crate::cookie::find(value, name))
+    }
+
+    /// The token of an `authorization: Bearer <token>` header.
+    pub fn bearer_token(&self) -> Option<&str> {
+        let (scheme, token) = self.header("authorization")?.split_once(' ')?;
+        let token = token.trim();
+        (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
     }
 
     /// A path parameter (`/users/{id}`) parsed into `T`. Parse failure is a `400`.
@@ -205,7 +238,11 @@ impl Request {
         })
     }
 
-    pub(crate) fn from_hyper(req: hyper::Request<Incoming>, body_limit: usize) -> Self {
+    pub(crate) fn from_hyper(
+        req: hyper::Request<Incoming>,
+        body_limit: usize,
+        remote_addr: Option<SocketAddr>,
+    ) -> Self {
         let (parts, body) = req.into_parts();
         Self {
             method: parts.method,
@@ -215,6 +252,7 @@ impl Request {
             params: Vec::new(),
             body: Body::Incoming(body),
             body_limit,
+            remote_addr,
         }
     }
 

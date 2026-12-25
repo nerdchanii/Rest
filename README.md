@@ -81,7 +81,7 @@ cargo test --workspace
 
 ## 문서
 
-- **[가이드](docs/README.md)**: 시작하기, 아키텍처, DI, 컨트롤러, AOP, 검증, 에러, 설정, 테스트, 코어, 스트리밍, 동시성
+- **[가이드](docs/README.md)**: 시작하기, 아키텍처, DI, 컨트롤러, AOP, 검증, 에러, 설정, 테스트, 코어, 스트리밍, 동시성, 쿠키·파일·보안
 - **[AGENTS.md](AGENTS.md)**: 에이전트(와 사람)가 코드를 쓸 때 지킬 규칙
 
 ## 기능
@@ -95,7 +95,8 @@ cargo test --workspace
 | 검증 | `#[derive(Validate)]`, 실패 시 필드별 `422` |
 | 설정 | 타입이 있는 환경 변수, 부팅 때 검증 |
 | 테스트 | 소켓 없이 앱 호출, provider 교체 |
-| 미들웨어 | 로거, 요청 ID, 타임아웃, CORS, gzip 압축, 동시 요청 제한 |
+| 미들웨어 | 로거, 요청 ID, 타임아웃, CORS, gzip 압축, 동시 요청 제한, 요청 수 제한, 보안 헤더 |
+| 웹 기본 | 쿠키, Bearer 토큰, 리다이렉트, 정적 파일, 404 fallback |
 | 스트리밍 | 청크 응답, SSE, 클라이언트 끊김 감지 |
 | 서버 | `SIGTERM` 정상 종료, 헤더 타임아웃, 본문 크기 한도, 최대 연결 수, panic 격리 |
 
@@ -176,7 +177,11 @@ error[E0277]: `Db` is not available in module `UserModule`
 
 ## 아직 없는 것
 
-- WebSocket, 요청 본문 스트리밍
+- WebSocket, 요청 본문 스트리밍, 파일 업로드(multipart)
+- 정적 파일의 캐시 검증(`etag`)과 범위 요청
+- 예약 작업(스케줄러), 헬스 체크 엔드포인트, 메트릭
+- JWT·세션 저장소 같은 인증 구현 (토큰 추출과 쿠키만 제공)
+- DB 연동과 트랜잭션
 - 요청 범위(request-scoped) provider
 - OpenAPI 생성, TLS
 - `tower` 미들웨어 어댑터

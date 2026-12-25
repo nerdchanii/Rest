@@ -54,6 +54,11 @@ async fn start(configure: impl FnOnce(Server) -> Server) -> Running {
 
     let app = Router::new()
         .body_limit(16)
+        .get("/whoami", |req: Request| async move {
+            req.remote_addr()
+                .map(|addr| addr.ip().to_string())
+                .unwrap_or_default()
+        })
         .get("/drip", drip)
         .get("/cut", cut)
         .get("/", |_req: Request| async { "ok" })
@@ -275,4 +280,11 @@ async fn connections_over_the_limit_wait_for_a_free_slot() {
         .unwrap()
         .unwrap();
     assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+}
+
+#[tokio::test]
+async fn handlers_can_see_the_client_address() {
+    let server = start(|s| s).await;
+    let response = exchange(server.addr, &get("/whoami")).await;
+    assert!(response.ends_with("127.0.0.1"), "{response}");
 }

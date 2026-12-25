@@ -67,7 +67,7 @@ pub use aspect::{Aspect, JoinPoint, Traced};
 pub use async_trait::async_trait;
 pub use container::Container;
 pub use rest_rs_http as http;
-pub use rest_rs_http::{blocking, sse, stream};
+pub use rest_rs_http::{blocking, files, sse, stream, Cookie, SameSite};
 pub use rest_rs_http::{
     middleware, App, Error, IntoResponse, Json, Method, Next, Request, Response, Result, Router,
     Server, StatusCode,
