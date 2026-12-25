@@ -1,0 +1,311 @@
+use std::future::Future;
+use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
+
+use futures_util::FutureExt;
+use http::{header, HeaderValue, Method, StatusCode};
+use percent_encoding::percent_decode_str;
+
+use crate::error::{Error, Result};
+use crate::request::{Request, DEFAULT_BODY_LIMIT};
+use crate::response::{IntoResponse, Response};
+use crate::BoxFuture;
+
+type BoxHandler = Arc<dyn Fn(Request) -> BoxFuture<'static, Response> + Send + Sync>;
+type BoxMiddleware = Arc<dyn Fn(Request, Next) -> BoxFuture<'static, Response> + Send + Sync>;
+
+struct Chain {
+    middleware: Vec<BoxMiddleware>,
+    endpoint: BoxHandler,
+}
+
+/// The rest of the middleware chain, ending in the route handler.
+pub struct Next {
+    chain: Arc<Chain>,
+    index: usize,
+}
+
+impl Next {
+    /// Run the remaining middleware and the handler.
+    pub async fn run(self, req: Request) -> Response {
+        match self.chain.middleware.get(self.index) {
+            Some(middleware) => {
+                let next = Next {
+                    chain: self.chain.clone(),
+                    index: self.index + 1,
+                };
+                middleware(req, next).await
+            }
+            None => (self.chain.endpoint)(req).await,
+        }
+    }
+}
+
+fn wrap(middleware: Vec<BoxMiddleware>, endpoint: BoxHandler) -> BoxHandler {
+    if middleware.is_empty() {
+        return endpoint;
+    }
+    let chain = Arc::new(Chain {
+        middleware,
+        endpoint,
+    });
+    Arc::new(move |req| {
+        Box::pin(
+            Next {
+                chain: chain.clone(),
+                index: 0,
+            }
+            .run(req),
+        )
+    })
+}
+
+struct Route {
+    method: Method,
+    path: String,
+    handler: BoxHandler,
+}
+
+/// Collects routes and middleware; [`Router::build`] turns it into an [`App`].
+///
+/// Paths use `{name}` for a segment and `{*name}` for the rest of the path.
+pub struct Router {
+    routes: Vec<Route>,
+    middleware: Vec<BoxMiddleware>,
+    body_limit: usize,
+}
+
+impl Default for Router {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+macro_rules! method_shortcuts {
+    ($($name:ident => $method:ident),*) => {
+        $(
+            #[doc = concat!("Register a `", stringify!($method), "` route.")]
+            pub fn $name<H, Fut, R>(self, path: &str, handler: H) -> Self
+            where
+                H: Fn(Request) -> Fut + Send + Sync + 'static,
+                Fut: Future<Output = R> + Send + 'static,
+                R: IntoResponse,
+            {
+                self.route(Method::$method, path, handler)
+            }
+        )*
+    };
+}
+
+impl Router {
+    pub fn new() -> Self {
+        Self {
+            routes: Vec::new(),
+            middleware: Vec::new(),
+            body_limit: DEFAULT_BODY_LIMIT,
+        }
+    }
+
+    method_shortcuts!(get => GET, post => POST, put => PUT, patch => PATCH, delete => DELETE);
+
+    /// Register a route for any method.
+    pub fn route<H, Fut, R>(mut self, method: Method, path: &str, handler: H) -> Self
+    where
+        H: Fn(Request) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = R> + Send + 'static,
+        R: IntoResponse,
+    {
+        self.add(method, path, handler);
+        self
+    }
+
+    /// Same as [`Router::route`], for `&mut` access.
+    pub fn add<H, Fut, R>(&mut self, method: Method, path: &str, handler: H)
+    where
+        H: Fn(Request) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = R> + Send + 'static,
+        R: IntoResponse,
+    {
+        let handler: BoxHandler = Arc::new(move |req| {
+            let future = handler(req);
+            Box::pin(async move { future.await.into_response() })
+        });
+        self.routes.push(Route {
+            method,
+            path: join_paths("", path),
+            handler,
+        });
+    }
+
+    /// Add a middleware. Middleware run in the order they are added and also
+    /// see requests that match no route.
+    pub fn middleware<F, Fut, R>(mut self, middleware: F) -> Self
+    where
+        F: Fn(Request, Next) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = R> + Send + 'static,
+        R: IntoResponse,
+    {
+        self.middleware.push(Arc::new(move |req, next| {
+            let future = middleware(req, next);
+            Box::pin(async move { future.await.into_response() })
+        }));
+        self
+    }
+
+    /// Mount another router under `prefix`. Its middleware apply only to its routes.
+    pub fn nest(mut self, prefix: &str, child: Router) -> Self {
+        for route in child.routes {
+            self.routes.push(Route {
+                method: route.method,
+                path: join_paths(prefix, &route.path),
+                handler: wrap(child.middleware.clone(), route.handler),
+            });
+        }
+        self
+    }
+
+    /// Maximum accepted request body size in bytes (default 2 MiB).
+    pub fn body_limit(mut self, bytes: usize) -> Self {
+        self.body_limit = bytes;
+        self
+    }
+
+    /// Validate all routes and produce the runnable [`App`].
+    ///
+    /// Conflicting or malformed routes are reported here, at startup,
+    /// instead of misbehaving at request time.
+    pub fn build(self) -> Result<App> {
+        let mut methods: Vec<(Method, matchit::Router<BoxHandler>)> = Vec::new();
+        for route in self.routes {
+            let index = match methods
+                .iter()
+                .position(|(method, _)| *method == route.method)
+            {
+                Some(index) => index,
+                None => {
+                    methods.push((route.method.clone(), matchit::Router::new()));
+                    methods.len() - 1
+                }
+            };
+            methods[index]
+                .1
+                .insert(route.path.as_str(), route.handler)
+                .map_err(|e| {
+                    Error::internal(format!(
+                        "invalid route `{} {}`: {e}",
+                        route.method, route.path
+                    ))
+                })?;
+        }
+        let table = Arc::new(RouteTable { methods });
+        let endpoint: BoxHandler = Arc::new(move |req| table.dispatch(req));
+        Ok(App {
+            handler: wrap(self.middleware, endpoint),
+            body_limit: self.body_limit,
+        })
+    }
+}
+
+struct RouteTable {
+    methods: Vec<(Method, matchit::Router<BoxHandler>)>,
+}
+
+impl RouteTable {
+    fn dispatch(&self, mut req: Request) -> BoxFuture<'static, Response> {
+        let path = trim_trailing_slash(req.uri.path());
+        let found = self
+            .methods
+            .iter()
+            .find(|(method, _)| *method == req.method)
+            .and_then(|(_, router)| router.at(path).ok())
+            .map(|matched| {
+                let params = matched
+                    .params
+                    .iter()
+                    .map(|(key, value)| {
+                        (
+                            key.into(),
+                            percent_decode_str(value).decode_utf8_lossy().into(),
+                        )
+                    })
+                    .collect::<Vec<(Box<str>, Box<str>)>>();
+                (matched.value.clone(), params)
+            });
+
+        if let Some((handler, params)) = found {
+            req.set_params(params);
+            return handler(req);
+        }
+
+        let allowed: Vec<&str> = self
+            .methods
+            .iter()
+            .filter(|(_, router)| router.at(path).is_ok())
+            .map(|(method, _)| method.as_str())
+            .collect();
+        let response = if allowed.is_empty() {
+            Error::not_found("route not found").into_response()
+        } else {
+            let allow = HeaderValue::from_str(&allowed.join(", "))
+                .expect("method names are valid header values");
+            Error::new(StatusCode::METHOD_NOT_ALLOWED, "method not allowed")
+                .into_response()
+                .with_header(header::ALLOW, allow)
+        };
+        Box::pin(std::future::ready(response))
+    }
+}
+
+/// A built application: cheap to clone, safe to share.
+#[derive(Clone)]
+pub struct App {
+    handler: BoxHandler,
+    pub(crate) body_limit: usize,
+}
+
+impl App {
+    /// Handle one request. Never fails and never panics: errors and handler
+    /// panics both become responses. Use this directly in tests.
+    pub async fn handle(&self, req: Request) -> Response {
+        match AssertUnwindSafe((self.handler)(req)).catch_unwind().await {
+            Ok(response) => response,
+            Err(_) => Error::internal("handler panicked").into_response(),
+        }
+    }
+}
+
+fn trim_trailing_slash(path: &str) -> &str {
+    if path.len() > 1 {
+        path.strip_suffix('/').unwrap_or(path)
+    } else {
+        path
+    }
+}
+
+/// Join two path fragments into a normalized `/a/b` form.
+fn join_paths(prefix: &str, path: &str) -> String {
+    let mut joined = String::with_capacity(prefix.len() + path.len() + 1);
+    for part in [prefix, path] {
+        let part = part.trim_matches('/');
+        if !part.is_empty() {
+            joined.push('/');
+            joined.push_str(part);
+        }
+    }
+    if joined.is_empty() {
+        joined.push('/');
+    }
+    joined
+}
+
+#[cfg(test)]
+mod tests {
+    use super::join_paths;
+
+    #[test]
+    fn joins_and_normalizes() {
+        assert_eq!(join_paths("", ""), "/");
+        assert_eq!(join_paths("/users/", "/"), "/users");
+        assert_eq!(join_paths("users", "{id}/"), "/users/{id}");
+    }
+}

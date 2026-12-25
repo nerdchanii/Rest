@@ -1,0 +1,10 @@
+[package]
+name = "hello"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+keel-http.workspace = true
+serde.workspace = true
+tokio.workspace = true

@@ -1,0 +1,17 @@
+[package]
+name = "keel"
+description = "A modular backend framework with compile-time checked dependency injection, built on keel-http."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+keel-http.workspace = true
+keel-macros.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

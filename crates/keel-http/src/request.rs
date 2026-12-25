@@ -1,0 +1,189 @@
+use std::str::FromStr;
+
+use bytes::Bytes;
+use http::{Extensions, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
+use http_body_util::{BodyExt, LengthLimitError, Limited};
+use hyper::body::Incoming;
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+
+use crate::error::{Error, Result};
+
+pub(crate) const DEFAULT_BODY_LIMIT: usize = 2 * 1024 * 1024;
+
+enum Body {
+    Empty,
+    Bytes(Bytes),
+    Incoming(Incoming),
+}
+
+/// An incoming HTTP request.
+///
+/// Everything is read through explicit, typed methods that return
+/// [`Result`], so a bad request becomes a `4xx` response via `?`.
+pub struct Request {
+    pub method: Method,
+    pub uri: Uri,
+    pub headers: HeaderMap,
+    extensions: Extensions,
+    params: Vec<(Box<str>, Box<str>)>,
+    body: Body,
+    body_limit: usize,
+}
+
+impl Request {
+    /// Build a request by hand. Mostly useful in tests with [`crate::App::handle`].
+    pub fn new(method: Method, uri: &str) -> Self {
+        Self {
+            method,
+            uri: uri.parse().expect("Request::new: invalid uri"),
+            headers: HeaderMap::new(),
+            extensions: Extensions::new(),
+            params: Vec::new(),
+            body: Body::Empty,
+            body_limit: DEFAULT_BODY_LIMIT,
+        }
+    }
+
+    pub fn get(uri: &str) -> Self {
+        Self::new(Method::GET, uri)
+    }
+
+    pub fn post(uri: &str) -> Self {
+        Self::new(Method::POST, uri)
+    }
+
+    pub fn put(uri: &str) -> Self {
+        Self::new(Method::PUT, uri)
+    }
+
+    pub fn patch(uri: &str) -> Self {
+        Self::new(Method::PATCH, uri)
+    }
+
+    pub fn delete(uri: &str) -> Self {
+        Self::new(Method::DELETE, uri)
+    }
+
+    /// Builder: set a header.
+    pub fn with_header(mut self, name: &'static str, value: &str) -> Self {
+        self.headers.insert(
+            HeaderName::from_static(name),
+            HeaderValue::from_str(value).expect("Request::with_header: invalid value"),
+        );
+        self
+    }
+
+    /// Builder: set a raw body.
+    pub fn with_body(mut self, body: impl Into<Bytes>) -> Self {
+        self.body = Body::Bytes(body.into());
+        self
+    }
+
+    /// Builder: set a JSON body and `content-type`.
+    pub fn with_json<T: Serialize>(self, value: &T) -> Self {
+        let body = serde_json::to_vec(value).expect("Request::with_json: serialization failed");
+        self.with_header("content-type", "application/json")
+            .with_body(body)
+    }
+
+    /// The request path, without the query string.
+    pub fn path(&self) -> &str {
+        self.uri.path()
+    }
+
+    /// A header as `&str`. `None` if missing or not valid UTF-8.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name)?.to_str().ok()
+    }
+
+    /// A path parameter (`/users/{id}`) parsed into `T`. Parse failure is a `400`.
+    pub fn param<T: FromStr>(&self, name: &str) -> Result<T> {
+        let raw = self
+            .params
+            .iter()
+            .find(|(key, _)| &**key == name)
+            .map(|(_, value)| &**value)
+            .ok_or_else(|| Error::internal(format!("route has no path parameter `{name}`")))?;
+        raw.parse()
+            .map_err(|_| Error::bad_request(format!("invalid path parameter `{name}`")))
+    }
+
+    /// The query string deserialized into `T`. Failure is a `400`.
+    pub fn query<T: DeserializeOwned>(&self) -> Result<T> {
+        serde_urlencoded::from_str(self.uri.query().unwrap_or(""))
+            .map_err(|e| Error::bad_request(format!("invalid query string: {e}")))
+    }
+
+    /// The whole body. Bodies over the limit are a `413`.
+    pub async fn bytes(&mut self) -> Result<Bytes> {
+        match std::mem::replace(&mut self.body, Body::Empty) {
+            Body::Empty => Ok(Bytes::new()),
+            Body::Bytes(bytes) => {
+                self.body = Body::Bytes(bytes.clone());
+                Ok(bytes)
+            }
+            Body::Incoming(incoming) => {
+                let collected = Limited::new(incoming, self.body_limit).collect().await;
+                let bytes = match collected {
+                    Ok(body) => body.to_bytes(),
+                    Err(e) if e.downcast_ref::<LengthLimitError>().is_some() => {
+                        return Err(Error::new(
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            "request body too large",
+                        ));
+                    }
+                    Err(e) => {
+                        return Err(Error::bad_request("failed to read request body").with_detail(e))
+                    }
+                };
+                self.body = Body::Bytes(bytes.clone());
+                Ok(bytes)
+            }
+        }
+    }
+
+    /// The body deserialized from JSON into `T`. Failure is a `400`.
+    pub async fn json<T: DeserializeOwned>(&mut self) -> Result<T> {
+        let bytes = self.bytes().await?;
+        serde_json::from_slice(&bytes)
+            .map_err(|e| Error::bad_request(format!("invalid JSON body: {e}")))
+    }
+
+    /// Attach request-scoped data (e.g. the authenticated user) for later handlers.
+    pub fn insert<T: Clone + Send + Sync + 'static>(&mut self, value: T) {
+        self.extensions.insert(value);
+    }
+
+    /// Request-scoped data previously stored with [`Request::insert`].
+    pub fn extension<T: Send + Sync + 'static>(&self) -> Option<&T> {
+        self.extensions.get()
+    }
+
+    /// Like [`Request::extension`], but a missing value is a `500`.
+    pub fn require<T: Clone + Send + Sync + 'static>(&self) -> Result<T> {
+        self.extension::<T>().cloned().ok_or_else(|| {
+            Error::internal(format!(
+                "request extension `{}` is missing; is the guard or middleware that inserts it applied to this route?",
+                std::any::type_name::<T>()
+            ))
+        })
+    }
+
+    pub(crate) fn from_hyper(req: hyper::Request<Incoming>, body_limit: usize) -> Self {
+        let (parts, body) = req.into_parts();
+        Self {
+            method: parts.method,
+            uri: parts.uri,
+            headers: parts.headers,
+            extensions: parts.extensions,
+            params: Vec::new(),
+            body: Body::Incoming(body),
+            body_limit,
+        }
+    }
+
+    pub(crate) fn set_params(&mut self, params: Vec<(Box<str>, Box<str>)>) {
+        self.params = params;
+    }
+}

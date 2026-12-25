@@ -1,0 +1,41 @@
+//! `keel-http` — a small, explicit HTTP library.
+//!
+//! One way to do each thing:
+//!
+//! * a handler is `async fn(Request) -> impl IntoResponse`
+//! * a middleware is `async fn(Request, Next) -> impl IntoResponse`
+//! * failures are returned as [`Error`] with `?`, never panicked
+//!
+//! ```no_run
+//! use keel_http::{serve, Json, Request, Result, Router};
+//!
+//! async fn hello(req: Request) -> Result<Json<String>> {
+//!     let name: String = req.param("name")?;
+//!     Ok(Json(format!("hello, {name}")))
+//! }
+//!
+//! #[tokio::main]
+//! async fn main() -> Result<()> {
+//!     let app = Router::new().get("/hello/{name}", hello).build()?;
+//!     serve("127.0.0.1:3000", app).await
+//! }
+//! ```
+
+mod error;
+pub mod middleware;
+mod request;
+mod response;
+mod router;
+mod server;
+
+pub use error::{Error, Result};
+pub use request::Request;
+pub use response::{IntoResponse, Json, Response};
+pub use router::{App, Next, Router};
+pub use server::{serve, serve_with_shutdown};
+
+pub use bytes::Bytes;
+pub use http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
+
+/// A boxed, sendable future.
+pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;

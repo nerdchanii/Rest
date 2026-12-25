@@ -1,0 +1,321 @@
+use proc_macro2::TokenStream;
+use quote::{format_ident, quote};
+use syn::parse::{Parse, ParseStream};
+use syn::punctuated::Punctuated;
+use syn::spanned::Spanned;
+use syn::{
+    parenthesized, Attribute, Error, FnArg, Ident, ImplItem, ImplItemFn, ItemImpl, LitStr, Meta,
+    Pat, Result, Token, Type,
+};
+
+const METHODS: [(&str, &str); 5] = [
+    ("get", "GET"),
+    ("post", "POST"),
+    ("put", "PUT"),
+    ("patch", "PATCH"),
+    ("delete", "DELETE"),
+];
+const SOURCES: [&str; 4] = ["param", "query", "body", "ext"];
+
+struct Args {
+    prefix: LitStr,
+    guards: Vec<Type>,
+}
+
+impl Parse for Args {
+    fn parse(input: ParseStream) -> Result<Self> {
+        if input.is_empty() {
+            return Err(input.error("expected a path prefix: `#[controller(\"/todos\")]`"));
+        }
+        let prefix: LitStr = input.parse()?;
+        let mut guards = Vec::new();
+        while input.peek(Token![,]) {
+            input.parse::<Token![,]>()?;
+            if input.is_empty() {
+                break;
+            }
+            let key: Ident = input.parse()?;
+            if key != "guard" {
+                return Err(Error::new(
+                    key.span(),
+                    "unknown controller option; expected `guard(...)`",
+                ));
+            }
+            let content;
+            parenthesized!(content in input);
+            guards.extend(Punctuated::<Type, Token![,]>::parse_terminated(&content)?);
+        }
+        Ok(Self { prefix, guards })
+    }
+}
+
+enum Source {
+    Param(String),
+    Query,
+    Body,
+    Ext,
+    Request,
+}
+
+pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
+    let args: Args = syn::parse2(attr)?;
+    let mut item: ItemImpl = syn::parse2(item)?;
+    if item.trait_.is_some() || !item.generics.params.is_empty() {
+        return Err(Error::new(
+            item.span(),
+            "`#[controller]` needs a plain `impl Type { .. }` block",
+        ));
+    }
+
+    let mut routes = Vec::new();
+    let mut guard_types = args.guards.clone();
+    for member in &mut item.items {
+        if let ImplItem::Fn(function) = member {
+            if let Some(route) = expand_route(function, &args, &mut guard_types)? {
+                routes.push(route);
+            }
+        }
+    }
+
+    let self_ty = &item.self_ty;
+    Ok(quote! {
+        #item
+
+        impl<__M> ::keel::Controller<__M> for #self_ty
+        where
+            __M: 'static #(+ ::keel::Has<#guard_types>)*,
+        {
+            async fn mount(
+                __this: ::std::sync::Arc<Self>,
+                __container: &mut ::keel::Container,
+                __router: &mut ::keel::Router,
+            ) -> ::keel::Result<()> {
+                #(#routes)*
+                ::keel::Result::Ok(())
+            }
+        }
+    })
+}
+
+fn expand_route(
+    function: &mut ImplItemFn,
+    args: &Args,
+    guard_types: &mut Vec<Type>,
+) -> Result<Option<TokenStream>> {
+    // Pull our attributes off the method; everything else stays.
+    let mut route: Option<(&str, LitStr)> = None;
+    let mut guards = args.guards.clone();
+    let mut kept = Vec::new();
+    for attr in std::mem::take(&mut function.attrs) {
+        if let Some((_, method)) = METHODS.iter().find(|(name, _)| attr.path().is_ident(name)) {
+            if route.is_some() {
+                return Err(Error::new(
+                    attr.span(),
+                    "a handler can only have one route attribute",
+                ));
+            }
+            let path = match &attr.meta {
+                Meta::Path(_) => LitStr::new("", attr.span()),
+                _ => attr.parse_args::<LitStr>()?,
+            };
+            route = Some((method, path));
+        } else if attr.path().is_ident("guard") {
+            let extra = attr.parse_args_with(Punctuated::<Type, Token![,]>::parse_terminated)?;
+            guard_types.extend(extra.iter().cloned());
+            guards.extend(extra);
+        } else {
+            kept.push(attr);
+        }
+    }
+    function.attrs = kept;
+
+    let Some((method, path_lit)) = route else {
+        return Ok(None); // a plain helper method
+    };
+    let signature = &function.sig;
+    if signature.asyncness.is_none() {
+        return Err(Error::new(
+            signature.span(),
+            "route handlers must be `async fn`",
+        ));
+    }
+    if !matches!(signature.inputs.first(), Some(FnArg::Receiver(receiver)) if receiver.reference.is_some() && receiver.mutability.is_none())
+    {
+        return Err(Error::new(
+            signature.span(),
+            "route handlers must take `&self` as the first argument",
+        ));
+    }
+
+    let path = join_paths(&args.prefix.value(), &path_lit.value());
+    let path_params = path_params(&path);
+
+    let mut extract = Vec::new();
+    let mut call_args = Vec::new();
+    let mut bound_params = Vec::new();
+    let mut has_body = false;
+    let mut has_request = false;
+
+    for (index, arg) in function.sig.inputs.iter_mut().enumerate().skip(1) {
+        let FnArg::Typed(arg) = arg else {
+            unreachable!("only the first argument can be a receiver")
+        };
+        let source = take_source(&mut arg.attrs, &arg.pat, &arg.ty)?;
+        let ty = &arg.ty;
+        let var = format_ident!("__arg_{index}");
+        match source {
+            Source::Param(name) => {
+                if !path_params.contains(&name) {
+                    return Err(Error::new(
+                        arg.pat.span(),
+                        format!("route `{path}` has no path parameter `{{{name}}}`"),
+                    ));
+                }
+                extract.push(quote!(let #var: #ty = __req.param(#name)?;));
+                bound_params.push(name);
+                call_args.push(quote!(#var));
+            }
+            Source::Query => {
+                extract.push(quote!(let #var: #ty = __req.query()?;));
+                call_args.push(quote!(#var));
+            }
+            Source::Ext => {
+                extract.push(quote!(let #var: #ty = __req.require::<#ty>()?;));
+                call_args.push(quote!(#var));
+            }
+            Source::Body => {
+                if has_body {
+                    return Err(Error::new(
+                        arg.pat.span(),
+                        "a handler can only have one `#[body]` argument",
+                    ));
+                }
+                has_body = true;
+                extract.push(quote!(let #var: #ty = __req.json().await?;));
+                call_args.push(quote!(#var));
+            }
+            Source::Request => {
+                if has_request {
+                    return Err(Error::new(
+                        arg.pat.span(),
+                        "a handler can only take `Request` once",
+                    ));
+                }
+                has_request = true;
+                call_args.push(quote!(__req));
+            }
+        }
+    }
+
+    if !has_request {
+        if let Some(unbound) = path_params.iter().find(|name| !bound_params.contains(name)) {
+            return Err(Error::new(
+                path_lit.span(),
+                format!("path parameter `{{{unbound}}}` is not used; add a `#[param] {unbound}: T` argument"),
+            ));
+        }
+    }
+
+    let name = &function.sig.ident;
+    let method = format_ident!("{method}");
+    let guard_vars: Vec<_> = (0..guards.len())
+        .map(|i| format_ident!("__guard_{i}"))
+        .collect();
+
+    Ok(Some(quote! {
+        {
+            let __this = __this.clone();
+            #(let #guard_vars = <__M as ::keel::Has<#guards>>::resolve(__container).await?;)*
+            __router.add(::keel::Method::#method, #path, move |mut __req: ::keel::Request| {
+                let __this = __this.clone();
+                #(let #guard_vars = #guard_vars.clone();)*
+                #[allow(unused_mut, unused_variables)]
+                async move {
+                    #(::keel::Guard::check(&*#guard_vars, &mut __req).await?;)*
+                    #(#extract)*
+                    let __out = __this.#name(#(#call_args),*).await;
+                    ::keel::Result::<::keel::Response>::Ok(::keel::IntoResponse::into_response(__out))
+                }
+            });
+        }
+    }))
+}
+
+/// Remove and interpret the `#[param]` / `#[query]` / `#[body]` / `#[ext]` attribute of an argument.
+fn take_source(attrs: &mut Vec<Attribute>, pat: &Pat, ty: &Type) -> Result<Source> {
+    let mut source = None;
+    let mut kept = Vec::new();
+    for attr in std::mem::take(attrs) {
+        let Some(kind) = SOURCES.iter().find(|kind| attr.path().is_ident(kind)) else {
+            kept.push(attr);
+            continue;
+        };
+        if source.is_some() {
+            return Err(Error::new(
+                attr.span(),
+                "an argument can only have one source attribute",
+            ));
+        }
+        source = Some(match *kind {
+            "param" => {
+                let name = match &attr.meta {
+                    Meta::Path(_) => match pat {
+                        Pat::Ident(ident) => ident.ident.to_string(),
+                        _ => {
+                            return Err(Error::new(
+                                pat.span(),
+                                "name the parameter: `#[param(\"id\")]`",
+                            ))
+                        }
+                    },
+                    _ => attr.parse_args::<LitStr>()?.value(),
+                };
+                Source::Param(name)
+            }
+            "query" => Source::Query,
+            "body" => Source::Body,
+            _ => Source::Ext,
+        });
+    }
+    *attrs = kept;
+
+    if let Some(source) = source {
+        return Ok(source);
+    }
+    let is_request = matches!(ty, Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == "Request"));
+    if is_request {
+        return Ok(Source::Request);
+    }
+    Err(Error::new(
+        pat.span(),
+        "say where this argument comes from: `#[param]`, `#[query]`, `#[body]` or `#[ext]` (or take `req: Request`)",
+    ))
+}
+
+fn join_paths(prefix: &str, path: &str) -> String {
+    let mut joined = String::new();
+    for part in [prefix, path] {
+        let part = part.trim_matches('/');
+        if !part.is_empty() {
+            joined.push('/');
+            joined.push_str(part);
+        }
+    }
+    if joined.is_empty() {
+        joined.push('/');
+    }
+    joined
+}
+
+/// Names of the `{name}` and `{*name}` segments in a route path.
+fn path_params(path: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut rest = path;
+    while let Some(start) = rest.find('{') {
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('}') else { break };
+        names.push(after[..end].trim_start_matches('*').to_string());
+        rest = &after[end + 1..];
+    }
+    names
+}

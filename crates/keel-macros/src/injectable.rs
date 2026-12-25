@@ -1,0 +1,154 @@
+use proc_macro2::TokenStream;
+use quote::{format_ident, quote};
+use syn::spanned::Spanned;
+use syn::{Error, Fields, FnArg, ImplItem, Item, ItemImpl, ItemStruct, Result, ReturnType, Type};
+
+use crate::arc_inner;
+
+pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
+    if !attr.is_empty() {
+        return Err(Error::new(
+            attr.span(),
+            "`#[injectable]` takes no arguments",
+        ));
+    }
+    match syn::parse2::<Item>(item)? {
+        Item::Struct(item) => for_struct(item),
+        Item::Impl(item) => for_impl(item),
+        other => Err(Error::new(
+            other.span(),
+            "`#[injectable]` goes on a struct, or on an `impl` block that has a `new` constructor",
+        )),
+    }
+}
+
+fn for_struct(item: ItemStruct) -> Result<TokenStream> {
+    if !item.generics.params.is_empty() {
+        return Err(Error::new(
+            item.generics.span(),
+            "an `#[injectable]` struct cannot be generic",
+        ));
+    }
+
+    let mut names = Vec::new();
+    let mut deps = Vec::new();
+    match &item.fields {
+        Fields::Unit => {}
+        Fields::Named(fields) => {
+            for field in &fields.named {
+                let dep = arc_inner(&field.ty).ok_or_else(|| {
+                    Error::new(
+                        field.ty.span(),
+                        "every field of an `#[injectable]` struct must be `Arc<T>` of another provider; \
+                         for other state, put `#[injectable]` on an `impl` block with a `new` constructor instead",
+                    )
+                })?;
+                names.push(field.ident.clone());
+                deps.push(dep.clone());
+            }
+        }
+        Fields::Unnamed(fields) => {
+            return Err(Error::new(
+                fields.span(),
+                "an `#[injectable]` struct must use named fields",
+            ));
+        }
+    }
+
+    let name = &item.ident;
+    Ok(quote! {
+        #item
+
+        impl<__M> ::keel::Injectable<__M> for #name
+        where
+            __M: 'static #(+ ::keel::Has<#deps>)*,
+        {
+            async fn build(__container: &mut ::keel::Container) -> ::keel::Result<Self> {
+                ::keel::Result::Ok(Self {
+                    #(#names: <__M as ::keel::Has<#deps>>::resolve(__container).await?,)*
+                })
+            }
+        }
+    })
+}
+
+fn for_impl(item: ItemImpl) -> Result<TokenStream> {
+    if item.trait_.is_some() || !item.generics.params.is_empty() {
+        return Err(Error::new(
+            item.span(),
+            "`#[injectable]` needs a plain `impl Type { fn new(..) }` block",
+        ));
+    }
+
+    let constructor = item
+        .items
+        .iter()
+        .find_map(|member| match member {
+            ImplItem::Fn(function) if function.sig.ident == "new" => Some(function),
+            _ => None,
+        })
+        .ok_or_else(|| {
+            Error::new(
+                item.self_ty.span(),
+                "`#[injectable]` impl block needs a `fn new(..)` constructor",
+            )
+        })?;
+
+    let mut deps: Vec<Type> = Vec::new();
+    for arg in &constructor.sig.inputs {
+        let FnArg::Typed(arg) = arg else {
+            return Err(Error::new(
+                arg.span(),
+                "the `new` constructor cannot take `self`",
+            ));
+        };
+        let dep = arc_inner(&arg.ty).ok_or_else(|| {
+            Error::new(
+                arg.ty.span(),
+                "every argument of an injectable `new` must be `Arc<T>` of another provider",
+            )
+        })?;
+        deps.push(dep.clone());
+    }
+
+    let vars: Vec<_> = (0..deps.len())
+        .map(|i| format_ident!("__dep_{i}"))
+        .collect();
+    let dot_await = constructor.sig.asyncness.map(|_| quote!(.await));
+    let returns_result = match &constructor.sig.output {
+        ReturnType::Type(_, ty) => match &**ty {
+            Type::Path(path) => path
+                .path
+                .segments
+                .last()
+                .is_some_and(|segment| segment.ident == "Result"),
+            _ => false,
+        },
+        ReturnType::Default => {
+            return Err(Error::new(
+                constructor.sig.span(),
+                "`new` must return `Self` or `Result<Self>`",
+            ));
+        }
+    };
+    let built = if returns_result {
+        quote!(Self::new(#(#vars),*) #dot_await .map_err(::keel::Error::from))
+    } else {
+        quote!(::keel::Result::Ok(Self::new(#(#vars),*) #dot_await))
+    };
+
+    let self_ty = &item.self_ty;
+    Ok(quote! {
+        #item
+
+        impl<__M> ::keel::Injectable<__M> for #self_ty
+        where
+            __M: 'static #(+ ::keel::Has<#deps>)*,
+        {
+            async fn build(__container: &mut ::keel::Container) -> ::keel::Result<Self> {
+                #(let #vars = <__M as ::keel::Has<#deps>>::resolve(__container).await?;)*
+                #built
+            }
+        }
+    })
+}
