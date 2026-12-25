@@ -1,0 +1,19 @@
+# Load-test servers. Kept out of the main workspace so axum is not a dependency of it.
+[package]
+name = "benchmarks"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+rest-rs = { path = "../crates/rest-rs" }
+rest-rs-http = { path = "../crates/rest-rs-http" }
+axum = "0.8"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

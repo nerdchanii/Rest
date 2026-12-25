@@ -108,7 +108,17 @@ error[E0277]: `Db` is not available in module `UserModule`
 - 라우팅은 `matchit`(radix tree)을 씁니다.
 - 요청 경로에는 DI 조회, 리플렉션, 락이 없습니다.
 - 요청당 추가 비용은 핸들러 future 박싱 1회와, 미들웨어마다 박싱 1회입니다.
-- 아직 벤치마크 수치는 측정하지 않았습니다.
+- 같은 일을 하는 axum 서버와 처리량이 비슷합니다. 아래는 서버를 코어 1개에 고정하고 `wrk`(연결 64개, 10초)로 3회 측정한 중앙값입니다.
+
+| 시나리오 | axum 0.8 | `rest-rs-http` | `rest-rs` |
+|---|---|---|---|
+| 평문 응답 | 117k req/s | 124k req/s | 126k req/s |
+| 경로 파라미터 + JSON 응답 | 110k req/s | 123k req/s | 120k req/s |
+| JSON 본문 파싱 + JSON 응답 | 104k req/s | 134k req/s | 133k req/s |
+
+- 공유 VM(4 vCPU)에서 부하 도구와 같은 머신으로 잰 값이라 회차 간 편차가 ±15% 정도 있습니다. "axum과 같은 급"으로만 읽어 주세요.
+- DI와 컨트롤러 계층(`rest-rs`)은 코어(`rest-rs-http`) 대비 측정 가능한 비용이 없습니다.
+- 다시 재려면 `benchmarks/run.sh`를 실행합니다.
 
 ### 기술 스택
 
