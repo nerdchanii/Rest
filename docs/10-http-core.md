@@ -37,7 +37,7 @@ async fn main() -> Result<()> {
 |---|---|---|
 | `req.param::<T>("id")` | 경로 파라미터 | `400` |
 | `req.query::<T>()` | 쿼리 문자열 | `400` |
-| `req.json::<T>().await` | JSON 본문 | `400` |
+| `req.json::<T>().await` | JSON 본문 | `400`, `content-type`이 JSON이 아니면 `415` |
 | `req.form::<T>().await` | 폼 본문 | `400` |
 | `req.bytes().await` | 본문 전체 | 한도 초과 시 `413` |
 | `req.header("name")` | 헤더 (`Option<&str>`) | |
@@ -102,9 +102,12 @@ Application::create::<AppModule>()
     .await
 ```
 
-서버 설정을 바꾸려면 `build()`로 `App`을 꺼내 `Server`에 넘깁니다.
+서버 설정은 `server`로 바꿉니다. 수명 주기 훅도 그대로 실행됩니다.
 
 ```rust
-let app = Application::create::<AppModule>().await?.build()?;
-Server::new(app).shutdown_grace(Duration::from_secs(60)).listen("0.0.0.0:3000").await
+Application::create::<AppModule>()
+    .await?
+    .server(|server| server.shutdown_grace(Duration::from_secs(60)))
+    .listen("0.0.0.0:3000")
+    .await
 ```

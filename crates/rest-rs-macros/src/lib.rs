@@ -83,6 +83,7 @@ pub fn controller(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///     binds(dyn TodoRepository => InMemoryTodoRepository),
 ///     controllers(TodoController),
 ///     exports(TodoService),
+///     lifecycle(TodoService),
 /// )]
 /// pub struct TodoModule;
 /// ```
@@ -93,6 +94,7 @@ pub fn controller(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// * `imports` — `Other::{A, B}` makes the exported providers `A` and `B` of
 ///   `Other` usable here; a bare `Other` only includes its routes
 /// * `exports` — providers other modules may import
+/// * `lifecycle` — providers of this module whose `Lifecycle` hooks run at start and shutdown
 #[proc_macro_attribute]
 pub fn module(attr: TokenStream, item: TokenStream) -> TokenStream {
     expand(module::expand(attr.into(), item.into()))

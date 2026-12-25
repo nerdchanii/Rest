@@ -165,3 +165,28 @@ async fn handler_panic_becomes_a_500() {
     let res = app.handle(Request::get("/boom")).await;
     assert_eq!(res.status, StatusCode::INTERNAL_SERVER_ERROR);
 }
+
+#[injectable]
+pub struct Migrations;
+
+impl Lifecycle for Migrations {
+    async fn on_start(&self) -> Result<()> {
+        Err(Error::internal("migration 7 failed"))
+    }
+}
+
+#[module(providers(Migrations), lifecycle(Migrations))]
+pub struct MigrationsModule;
+
+#[tokio::test]
+async fn failing_on_start_fails_at_startup() {
+    let error = Application::create::<MigrationsModule>()
+        .await
+        .err()
+        .expect("on_start error must surface");
+    let text = format!("{error:?}");
+    assert!(
+        text.contains("`on_start` of") && text.contains("migration 7 failed"),
+        "{text}"
+    );
+}

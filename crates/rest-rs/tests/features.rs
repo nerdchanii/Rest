@@ -95,14 +95,19 @@ pub struct Audit {
 }
 
 impl Aspect for Audit {
-    async fn around<T, F>(&self, point: JoinPoint, call: F) -> T
+    async fn around<T, F>(&self, point: JoinPoint<T>, call: F) -> T
     where
         F: Future<Output = T> + Send,
         T: Send,
     {
         self.log.push(format!("audit:before:{}", point.method));
         let output = call.await;
-        self.log.push(format!("audit:after:{}", point.method));
+        let outcome = if point.failed(&output) {
+            "failed"
+        } else {
+            "after"
+        };
+        self.log.push(format!("audit:{outcome}:{}", point.method));
         output
     }
 }
@@ -111,7 +116,7 @@ impl Aspect for Audit {
 pub struct Shout;
 
 impl Aspect for Shout {
-    async fn around<T, F>(&self, point: JoinPoint, call: F) -> T
+    async fn around<T, F>(&self, point: JoinPoint<T>, call: F) -> T
     where
         F: Future<Output = T> + Send,
         T: Send,
@@ -308,7 +313,7 @@ async fn aspects_see_early_returns_and_errors_pass_through() {
     assert_eq!(res.status, StatusCode::NOT_FOUND);
     let events = log(&app).await;
     assert!(
-        events.contains(&"audit:after:greet_inner".to_string()),
+        events.contains(&"audit:failed:greet_inner".to_string()),
         "{events:?}"
     );
     assert!(!events.contains(&"greet".to_string()), "{events:?}");

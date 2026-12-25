@@ -173,3 +173,51 @@ async fn cors_allows_listed_origins_only() {
 fn cors_refuses_any_origin_with_credentials() {
     let _ = cors(Cors::new().allow_any_origin().allow_credentials());
 }
+
+#[tokio::test]
+async fn json_bodies_must_be_declared_as_json() {
+    async fn name(mut req: Request) -> Result<String> {
+        let login: Login = req.json().await?;
+        Ok(login.user)
+    }
+    let app = Router::new().post("/", name).build().unwrap();
+    let body = r#"{"user":"ada"}"#;
+
+    for accepted in [
+        "application/json",
+        "application/json; charset=utf-8",
+        "application/vnd.api+json",
+    ] {
+        let res = app
+            .handle(
+                Request::post("/")
+                    .with_header("content-type", accepted)
+                    .with_body(body),
+            )
+            .await;
+        assert_eq!(res.body_text(), "ada", "{accepted}");
+    }
+    // No declaration at all is accepted (non-browser clients often omit it).
+    assert_eq!(
+        app.handle(Request::post("/").with_body(body))
+            .await
+            .body_text(),
+        "ada"
+    );
+
+    // What a cross-site HTML form can send without a preflight is refused.
+    for refused in [
+        "text/plain",
+        "application/x-www-form-urlencoded",
+        "multipart/form-data; boundary=x",
+    ] {
+        let res = app
+            .handle(
+                Request::post("/")
+                    .with_header("content-type", refused)
+                    .with_body(body),
+            )
+            .await;
+        assert_eq!(res.status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{refused}");
+    }
+}

@@ -154,7 +154,25 @@ impl Request {
     }
 
     /// The body deserialized from JSON into `T`. Failure is a `400`.
+    ///
+    /// A `content-type` that is present but not JSON is a `415`. Browsers
+    /// cannot send `application/json` cross-site without a CORS preflight,
+    /// so this also stops cross-site form posts from reaching JSON handlers.
     pub async fn json<T: DeserializeOwned>(&mut self) -> Result<T> {
+        if let Some(content_type) = self.header("content-type") {
+            let media_type = content_type
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if media_type != "application/json" && !media_type.ends_with("+json") {
+                return Err(Error::new(
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    "expected `content-type: application/json`",
+                ));
+            }
+        }
         let bytes = self.bytes().await?;
         serde_json::from_slice(&bytes)
             .map_err(|e| Error::bad_request(format!("invalid JSON body: {e}")))

@@ -118,7 +118,7 @@ impl Interceptor for ResponseTime {
 pub struct Timed;
 
 impl Aspect for Timed {
-    async fn around<T, F>(&self, point: JoinPoint, call: F) -> T
+    async fn around<T, F>(&self, point: JoinPoint<T>, call: F) -> T
     where
         F: Future<Output = T> + Send,
         T: Send,
@@ -169,9 +169,36 @@ impl PaymentService {
 
 ### 기본 제공
 
-- `rest_rs::Traced`: 호출과 소요 시간을 `debug` 레벨로 기록합니다.
+- `rest_rs::Traced`: 호출, 소요 시간, 실패 여부를 `debug` 레벨로 기록합니다.
+
+### 결과에 따라 다르게 동작하기
+
+`point.failed(&output)`는 메서드가 `Result`를 반환하고 그 값이 `Err`일 때만 `true`입니다.
+
+```rust
+impl Aspect for Transactional {
+    async fn around<T, F>(&self, point: JoinPoint<T>, call: F) -> T
+    where
+        F: Future<Output = T> + Send,
+        T: Send,
+    {
+        self.begin().await;
+        let output = call.await;
+        if point.failed(&output) {
+            self.rollback().await;
+        } else {
+            self.commit().await;
+        }
+        output
+    }
+}
+```
+
+- 에러 횟수 집계, 실패 시 알림, 커밋/롤백 같은 애스펙트를 이 방식으로 만듭니다.
+- `Result`가 아닌 타입을 반환하는 메서드는 항상 `false`입니다.
+- 트랜잭션 핸들을 본문에 전달하는 방법(예: task-local)은 DB 라이브러리 쪽에서 정해야 합니다. Rest.rs는 DB 연동을 내장하지 않았습니다.
 
 ### 현재 한계
 
-- 애스펙트는 반환값의 타입을 모릅니다(`T`가 제네릭). 그래서 결과가 성공인지 실패인지 들여다볼 수 없습니다.
 - 본문을 다시 실행할 수 없습니다. 재시도 애스펙트는 아직 만들 수 없습니다.
+- 에러의 내용(어떤 에러인지)은 볼 수 없고, 실패 여부만 알 수 있습니다.

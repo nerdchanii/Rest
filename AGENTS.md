@@ -42,6 +42,7 @@ cargo fmt --all
 - 실패는 `Result`로 반환한다. 요청 경로에서 `unwrap`, `expect`, `panic!`을 쓰지 않는다.
 - 클라이언트에 보일 에러는 `Error::not_found(..)` 등으로 만든다. 그 외에는 `?`만 쓴다.
 - 환경 변수는 설정 provider 안에서 `rest_rs::env`로만 읽는다.
+- 연결 종료나 버퍼 비우기는 `Lifecycle::on_shutdown`에 두고, 모듈의 `lifecycle(...)`에 적는다.
 - 로그인 사용자 같은 요청별 값은 provider에 저장하지 않는다. `req.insert`와 `#[ext]`를 쓴다.
 
 ## 컴파일 에러 대응

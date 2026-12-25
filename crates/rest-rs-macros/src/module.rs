@@ -45,6 +45,7 @@ struct Args {
     binds: Vec<Bind>,
     controllers: Vec<Type>,
     exports: Vec<Type>,
+    lifecycle: Vec<Type>,
 }
 
 impl Parse for Args {
@@ -71,10 +72,13 @@ impl Parse for Args {
                 "exports" => args
                     .exports
                     .extend(Punctuated::<Type, Token![,]>::parse_terminated(&content)?),
+                "lifecycle" => args
+                    .lifecycle
+                    .extend(Punctuated::<Type, Token![,]>::parse_terminated(&content)?),
                 _ => {
                     return Err(Error::new(
                         key.span(),
-                        "unknown module option; expected `imports`, `providers`, `binds`, `controllers` or `exports`",
+                        "unknown module option; expected `imports`, `providers`, `binds`, `controllers`, `exports` or `lifecycle`",
                     ));
                 }
             }
@@ -216,6 +220,12 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
     let import_modules = args.imports.iter().map(|import| &import.module);
     let providers = &args.providers;
     let interfaces = args.binds.iter().map(|bind| &bind.interface);
+    let register_lifecycle = args.lifecycle.iter().map(|ty| {
+        quote_spanned! {ty.span()=>
+            let provider = <Self as ::rest_rs::Has<#ty>>::resolve(container).await?;
+            container.add_lifecycle(provider);
+        }
+    });
     let register_controllers = args.controllers.iter().map(|ty| {
         quote_spanned! {ty.span()=>
             let controller = <Self as ::rest_rs::Has<#ty>>::resolve(container).await?;
@@ -243,6 +253,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
                     #(<#import_modules as ::rest_rs::Module>::register(container, router).await?;)*
                     #(<Self as ::rest_rs::Has<#providers>>::resolve(container).await?;)*
                     #(<Self as ::rest_rs::Has<#interfaces>>::resolve(container).await?;)*
+                    #(#register_lifecycle)*
                     #(#register_controllers)*
                     ::rest_rs::Result::Ok(())
                 })

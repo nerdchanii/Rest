@@ -2,23 +2,26 @@ use std::future::Future;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use rest_rs_http::{serve, App, IntoResponse, Next, Request, Result, Router};
+use rest_rs_http::{App, IntoResponse, Next, Request, Result, Router, Server};
 use tokio::net::ToSocketAddrs;
 
+use crate::container::LifecycleHook;
 use crate::{Container, Module};
 
 /// A fully wired application: every provider built, every route registered.
 pub struct Application {
     router: Router,
+    hooks: Vec<LifecycleHook>,
+    configure_server: Box<dyn FnOnce(Server) -> Server + Send>,
 }
 
 impl Application {
-    /// Build every provider of `M` and of the modules it imports, and
-    /// register all their controllers.
+    /// Build every provider of `M` and of the modules it imports, register
+    /// all their controllers, and run the `on_start` lifecycle hooks.
     ///
     /// Missing providers are compile errors. What can still fail here —
-    /// a constructor returning an error, a dependency cycle, conflicting
-    /// routes — fails once, at startup, before any request is served.
+    /// a constructor or `on_start` returning an error, a dependency cycle,
+    /// conflicting routes — fails once, at startup, before any request is served.
     pub async fn create<M: Module>() -> Result<Self> {
         Self::builder::<M>().create().await
     }
@@ -50,14 +53,33 @@ impl Application {
         self
     }
 
+    /// Change the [`Server`] settings used by [`Application::listen`].
+    ///
+    /// ```ignore
+    /// app.server(|server| server.shutdown_grace(Duration::from_secs(60)))
+    /// ```
+    pub fn server(mut self, configure: impl FnOnce(Server) -> Server + Send + 'static) -> Self {
+        let previous = self.configure_server;
+        self.configure_server = Box::new(move |server| configure(previous(server)));
+        self
+    }
+
     /// Finish without binding a port. Tests call [`App::handle`] on the result.
+    ///
+    /// `on_shutdown` hooks do not run for an app built this way.
     pub fn build(self) -> Result<App> {
         self.router.build()
     }
 
-    /// Serve until Ctrl-C.
+    /// Serve until Ctrl-C or `SIGTERM`, let in-flight requests finish, then
+    /// run the `on_shutdown` lifecycle hooks (last registered first).
     pub async fn listen(self, addr: impl ToSocketAddrs) -> Result<()> {
-        serve(addr, self.build()?).await
+        let app = self.router.build()?;
+        let served = (self.configure_server)(Server::new(app)).listen(addr).await;
+        for hook in self.hooks.iter().rev() {
+            hook.shutdown().await;
+        }
+        served
     }
 }
 
@@ -89,6 +111,14 @@ impl<M: Module> ApplicationBuilder<M> {
     pub async fn create(mut self) -> Result<Application> {
         let mut router = Router::new();
         M::register(&mut self.container, &mut router).await?;
-        Ok(Application { router })
+        let hooks = self.container.take_hooks();
+        for hook in &hooks {
+            hook.start().await?;
+        }
+        Ok(Application {
+            router,
+            hooks,
+            configure_server: Box::new(|server| server),
+        })
     }
 }

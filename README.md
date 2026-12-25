@@ -88,7 +88,7 @@ cargo test --workspace
 
 | 영역 | 내용 |
 |---|---|
-| DI | 컴파일 타임 검사, 싱글턴 provider, `async` 생성자 |
+| DI | 컴파일 타임 검사, 싱글턴 provider, `async` 생성자, 시작/종료 훅 |
 | 모듈 | `imports` / `exports`로 경계 명시, 트레이트 바인딩(`binds`) |
 | 컨트롤러 | 경로·쿼리·본문·헤더·요청 데이터를 타입으로 받음 |
 | AOP | 미들웨어, 가드, 인터셉터, 애스펙트(`#[around]`) |
@@ -96,6 +96,7 @@ cargo test --workspace
 | 설정 | 타입이 있는 환경 변수, 부팅 때 검증 |
 | 테스트 | 소켓 없이 앱 호출, provider 교체 |
 | 미들웨어 | 로거, 요청 ID, 타임아웃, CORS |
+| 서버 | `SIGTERM` 정상 종료, 헤더 타임아웃, 본문 크기 한도, panic 격리 |
 
 ## 설계 결정
 
@@ -175,8 +176,7 @@ error[E0277]: `Db` is not available in module `UserModule`
 
 - 스트리밍 응답, WebSocket, SSE
 - 요청 범위(request-scoped) provider
-- 결과를 들여다보거나 재시도하는 애스펙트 (트랜잭션, retry)
-- 종료 훅(shutdown hook)
+- 본문을 다시 실행하는 애스펙트 (재시도)
 - OpenAPI 생성, 압축 미들웨어, TLS
 - `tower` 미들웨어 어댑터
 - crates.io 게시

@@ -2,7 +2,9 @@ use std::any::{type_name, Any, TypeId};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::{Error, Injectable, Result};
+use rest_rs_http::BoxFuture;
+
+use crate::{Error, Injectable, Lifecycle, Result};
 
 /// Holds the singleton instances while the application is assembled.
 ///
@@ -16,6 +18,7 @@ pub struct Container {
     overrides: HashMap<TypeId, Box<dyn Any>>,
     resolving: Vec<((TypeId, TypeId), &'static str)>,
     modules: HashSet<TypeId>,
+    hooks: Vec<LifecycleHook>,
 }
 
 impl Container {
@@ -34,6 +37,33 @@ impl Container {
             .get(&TypeId::of::<T>())?
             .downcast_ref::<Arc<T>>()
             .cloned()
+    }
+
+    /// Register the lifecycle hooks of a provider. Registering the same
+    /// instance again (through another module) has no effect.
+    #[doc(hidden)]
+    pub fn add_lifecycle<T: Lifecycle>(&mut self, provider: Arc<T>) {
+        let identity = Arc::as_ptr(&provider) as *const () as usize;
+        if self.hooks.iter().any(|hook| hook.identity == identity) {
+            return;
+        }
+        let (starting, stopping) = (provider.clone(), provider);
+        self.hooks.push(LifecycleHook {
+            identity,
+            name: type_name::<T>(),
+            start: Box::new(move || {
+                let provider = starting.clone();
+                Box::pin(async move { provider.on_start().await })
+            }),
+            shutdown: Box::new(move || {
+                let provider = stopping.clone();
+                Box::pin(async move { provider.on_shutdown().await })
+            }),
+        });
+    }
+
+    pub(crate) fn take_hooks(&mut self) -> Vec<LifecycleHook> {
+        std::mem::take(&mut self.hooks)
     }
 
     /// Returns `true` the first time a module is seen, so that a module
@@ -78,5 +108,25 @@ impl Container {
             Arc::new(built.map_err(|e| Error::internal(format!("failed to build `{name}`: {e}")))?);
         self.instances.insert(key, instance.clone());
         Ok(instance)
+    }
+}
+
+/// The start and shutdown callbacks of one provider.
+pub(crate) struct LifecycleHook {
+    identity: usize,
+    name: &'static str,
+    start: Box<dyn Fn() -> BoxFuture<'static, Result<()>> + Send + Sync>,
+    shutdown: Box<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>,
+}
+
+impl LifecycleHook {
+    pub(crate) async fn start(&self) -> Result<()> {
+        (self.start)()
+            .await
+            .map_err(|e| Error::internal(format!("`on_start` of `{}` failed: {e}", self.name)))
+    }
+
+    pub(crate) async fn shutdown(&self) {
+        (self.shutdown)().await;
     }
 }

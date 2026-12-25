@@ -2,7 +2,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
-use syn::{parse::Parser, Error, Expr, FnArg, ImplItemFn, Result, Token};
+use syn::{parse::Parser, Error, Expr, FnArg, ImplItemFn, Result, ReturnType, Token, Type};
 
 pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
     let aspects = Punctuated::<Expr, Token![,]>::parse_terminated.parse2(attr)?;
@@ -27,6 +27,18 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
         quote!(::std::module_path!())
     };
 
+    // A method that returns `Result` fails when it returns `Err`; anything else never fails.
+    let returns_result = matches!(
+        &function.sig.output,
+        ReturnType::Type(_, ty) if matches!(&**ty, Type::Path(path)
+            if path.path.segments.last().is_some_and(|segment| segment.ident == "Result"))
+    );
+    let failed = if returns_result {
+        quote!(::core::result::Result::is_err)
+    } else {
+        quote!(::rest_rs::__private::never_failed)
+    };
+
     // The first aspect listed is the outermost one.
     let block = &function.block;
     let mut call = quote!(async move #block);
@@ -36,7 +48,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
 
     function.block = syn::parse2(quote! {
         {
-            let __point = ::rest_rs::JoinPoint { target: #target, method: #method };
+            let __point = ::rest_rs::JoinPoint::new(#target, #method, #failed);
             #call.await
         }
     })?;

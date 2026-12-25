@@ -63,9 +63,39 @@ pub struct TodoModule;
 | `imports(M::{A, dyn T})` | 모듈 `M`이 export한 `A`와 `dyn T`를 여기서 사용 |
 | `imports(M)` | `M`의 라우트만 포함 (provider는 가져오지 않음) |
 | `exports(A, dyn T)` | 다른 모듈이 import할 수 있게 공개 |
+| `lifecycle(A)` | `A`의 시작/종료 훅을 실행 |
 
 - 가드, 인터셉터, 의존성이 있는 애스펙트도 provider입니다. `providers(...)`에 적습니다.
 - 한 모듈이 여러 곳에서 import되어도 한 번만 등록됩니다.
+
+## 수명 주기 훅
+
+시작할 때와 종료할 때 실행할 코드를 provider에 둡니다.
+
+```rust
+impl Lifecycle for Database {
+    async fn on_start(&self) -> Result<()> {
+        self.run_migrations().await
+    }
+
+    async fn on_shutdown(&self) {
+        self.pool.close().await;
+    }
+}
+
+#[module(providers(Database), exports(Database), lifecycle(Database))]
+pub struct DatabaseModule;
+```
+
+| 훅 | 실행 시점 | 실패하면 |
+|---|---|---|
+| `on_start` | 모든 provider 생성 후, 요청을 받기 전 | 부팅 중단 |
+| `on_shutdown` | 서버가 멈추고 진행 중인 요청이 끝난 뒤 | (실패할 수 없음) |
+
+- 둘 다 선택 사항입니다. 필요한 것만 구현합니다.
+- 모듈의 `lifecycle(...)`에 적어야 실행됩니다. 구현만 하고 적지 않으면 실행되지 않습니다.
+- `on_shutdown`은 등록의 역순으로 실행됩니다. 나중에 만들어진 것이 먼저 정리됩니다.
+- `on_shutdown`은 `listen`으로 실행한 앱에서만 실행됩니다. 테스트의 `build()`에서는 실행되지 않습니다.
 
 ## 트레이트 바인딩
 
@@ -118,5 +148,6 @@ error[E0277]: `Db` is not available in module `UserModule`
 
 - **의존성 순환**: `dependency cycle: A -> B -> A` 메시지와 함께 부팅 실패
 - **생성자 실패**: `failed to build X: ...` 메시지와 함께 부팅 실패
+- **`on_start` 실패**: `` `on_start` of X failed: ... `` 메시지와 함께 부팅 실패
 
-둘 다 `Application::create`가 `Err`를 반환하므로, 앱을 한 번 생성하는 테스트 하나로 잡을 수 있습니다.
+모두 `Application::create`가 `Err`를 반환하므로, 앱을 한 번 생성하는 테스트 하나로 잡을 수 있습니다.
