@@ -7,6 +7,7 @@ mod controller;
 mod injectable;
 mod module;
 mod retry;
+mod transactional;
 mod validate;
 
 use proc_macro::TokenStream;
@@ -144,6 +145,25 @@ pub fn around(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn retry(attr: TokenStream, item: TokenStream) -> TokenStream {
     expand(retry::expand(attr.into(), item.into()))
+}
+
+/// Run an `async` method in a database transaction (needs the `sqlx`
+/// feature of `rest-rs`).
+///
+/// ```ignore
+/// #[transactional(self.db)]
+/// pub async fn transfer(&self, from: i64, to: i64, amount: i64) -> Result<()> {
+///     self.withdraw(from, amount).await?;
+///     self.deposit(to, amount).await
+/// }
+/// ```
+///
+/// `Ok` commits, `Err` or a panic rolls back. The argument is the
+/// `Db` (or `Arc<Db>`) to open the transaction on. The error type must
+/// implement `From<sqlx::Error>`; `rest_rs::Error` does.
+#[proc_macro_attribute]
+pub fn transactional(attr: TokenStream, item: TokenStream) -> TokenStream {
+    expand(transactional::expand(attr.into(), item.into()))
 }
 
 /// Derive `Validate` from `#[validate(...)]` rules on the fields.

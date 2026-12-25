@@ -56,6 +56,8 @@ impl TodoController {
 | `#[header("x-trace")] t: Option<T>` | 없어도 되는 헤더 | 값이 잘못됐을 때만 `400` |
 | `#[cookie("session")] s: T` | 쿠키 (`T: FromStr`) | `400` |
 | `#[cookie("theme")] t: Option<T>` | 없어도 되는 쿠키 | 값이 잘못됐을 때만 `400` |
+| `#[extract] v: T` | `T: FromRequest`가 요청에서 만든 값 ([설명](17-auth.md)) | 구현이 반환한 에러 |
+| `#[from(self.field)] v: T` | 주입된 provider가 요청마다 만든 값 ([설명](17-auth.md)) | 구현이 반환한 에러 |
 | `#[ext] user: T` | 가드/미들웨어가 넣은 값 | `500` (가드를 안 붙인 경우) |
 | `req: Request` | 요청 전체 | |
 

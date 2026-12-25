@@ -15,7 +15,9 @@ const METHODS: [(&str, &str); 5] = [
     ("patch", "PATCH"),
     ("delete", "DELETE"),
 ];
-const SOURCES: [&str; 6] = ["param", "query", "body", "header", "cookie", "ext"];
+const SOURCES: [&str; 8] = [
+    "param", "query", "body", "header", "cookie", "ext", "extract", "from",
+];
 
 struct Args {
     prefix: LitStr,
@@ -61,10 +63,18 @@ impl Parse for Args {
 
 enum Source {
     Param(String),
-    Query { validate: bool },
-    Body { validate: bool },
+    Query {
+        validate: bool,
+    },
+    Body {
+        validate: bool,
+    },
     Header(LitStr),
     Cookie(LitStr),
+    /// Built from the request alone: `FromRequest`.
+    Extract,
+    /// Built by an injected provider: `#[from(self.field)]`.
+    From(Vec<Ident>),
     Ext,
     Request,
 }
@@ -243,6 +253,18 @@ fn expand_route(
                 }
                 call_args.push(quote!(#var));
             }
+            Source::Extract => {
+                extract.push(quote! {
+                    let #var: #ty = <#ty as ::rest_rs::FromRequest>::from_request(&mut __req).await?;
+                });
+                call_args.push(quote!(#var));
+            }
+            Source::From(fields) => {
+                extract.push(quote! {
+                    let #var: #ty = ::rest_rs::Provide::<#ty>::provide(&*__this #(.#fields)*, &mut __req).await?;
+                });
+                call_args.push(quote!(#var));
+            }
             Source::Ext => {
                 extract.push(quote!(let #var: #ty = __req.require::<#ty>()?;));
                 call_args.push(quote!(#var));
@@ -381,6 +403,29 @@ fn take_source(attrs: &mut Vec<Attribute>, pat: &Pat, ty: &Type) -> Result<Sourc
             "cookie" => Source::Cookie(attr.parse_args::<LitStr>().map_err(|_| {
                 Error::new(attr.span(), "name the cookie: `#[cookie(\"session\")]`")
             })?),
+            "extract" => Source::Extract,
+            "from" => {
+                let usage = "name the injected provider: `#[from(self.auth)]`";
+                let path: syn::ExprField = attr
+                    .parse_args()
+                    .map_err(|_| Error::new(attr.span(), usage))?;
+                let mut fields = Vec::new();
+                let mut current = syn::Expr::Field(path);
+                loop {
+                    match current {
+                        syn::Expr::Field(field) => {
+                            let syn::Member::Named(name) = field.member else {
+                                return Err(Error::new(attr.span(), usage));
+                            };
+                            fields.insert(0, name);
+                            current = *field.base;
+                        }
+                        syn::Expr::Path(base) if base.path.is_ident("self") => break,
+                        _ => return Err(Error::new(attr.span(), usage)),
+                    }
+                }
+                Source::From(fields)
+            }
             _ => Source::Ext,
         });
     }
@@ -395,7 +440,7 @@ fn take_source(attrs: &mut Vec<Attribute>, pat: &Pat, ty: &Type) -> Result<Sourc
     }
     Err(Error::new(
         pat.span(),
-        "say where this argument comes from: `#[param]`, `#[query]`, `#[body]`, `#[header(\"name\")]`, `#[cookie(\"name\")]` or `#[ext]` \
+        "say where this argument comes from: `#[param]`, `#[query]`, `#[body]`, `#[header(\"name\")]`, `#[cookie(\"name\")]`, `#[ext]`, `#[extract]` or `#[from(self.field)]` \
          (or take `req: Request`)",
     ))
 }

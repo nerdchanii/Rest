@@ -1,0 +1,222 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64;
+use base64::Engine;
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use tokio::time::Instant;
+
+use crate::{async_trait, Container, Cookie, Error, Has, Injectable, Request, Result};
+
+/// Where session data lives. Implement it for Redis or a database to share
+/// sessions between instances; [`MemorySessionStore`] keeps them in-process.
+#[async_trait]
+pub trait SessionStore: Send + Sync + 'static {
+    /// Save `data` under `id` for `ttl`, replacing what was there.
+    async fn save(&self, id: &str, data: String, ttl: Duration) -> Result<()>;
+    /// The data saved under `id`, unless it expired or never existed.
+    async fn load(&self, id: &str) -> Result<Option<String>>;
+    async fn delete(&self, id: &str) -> Result<()>;
+}
+
+/// Sessions kept in this process's memory.
+///
+/// They are lost on restart and not shared between instances: fine for
+/// development and single-instance deployments.
+#[derive(Default)]
+pub struct MemorySessionStore {
+    sessions: Mutex<HashMap<String, (String, Instant)>>,
+}
+
+/// Past this many sessions, expired ones are swept on the next save.
+const SWEEP_THRESHOLD: usize = 10_000;
+
+impl MemorySessionStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, (String, Instant)>> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+#[async_trait]
+impl SessionStore for MemorySessionStore {
+    async fn save(&self, id: &str, data: String, ttl: Duration) -> Result<()> {
+        let now = Instant::now();
+        let mut sessions = self.lock();
+        if sessions.len() >= SWEEP_THRESHOLD {
+            sessions.retain(|_, (_, expires)| *expires > now);
+        }
+        sessions.insert(id.to_owned(), (data, now + ttl));
+        Ok(())
+    }
+
+    async fn load(&self, id: &str) -> Result<Option<String>> {
+        let mut sessions = self.lock();
+        match sessions.get(id) {
+            Some((data, expires)) if *expires > Instant::now() => Ok(Some(data.clone())),
+            Some(_) => {
+                sessions.remove(id);
+                Ok(None)
+            }
+            None => Ok(None),
+        }
+    }
+
+    async fn delete(&self, id: &str) -> Result<()> {
+        self.lock().remove(id);
+        Ok(())
+    }
+}
+
+impl<M: 'static> Injectable<M> for MemorySessionStore {
+    async fn build(_container: &mut Container) -> Result<Self> {
+        Ok(Self::new())
+    }
+}
+
+/// Server-side sessions: the browser holds only a random id in a cookie,
+/// the data stays in the [`SessionStore`].
+///
+/// ```
+/// use std::sync::Arc;
+/// use rest_rs::auth::{MemorySessionStore, SessionStore, Sessions};
+/// use rest_rs::prelude::*;
+///
+/// #[derive(serde::Serialize, serde::Deserialize)]
+/// pub struct Login {
+///     user_id: u64,
+/// }
+///
+/// #[injectable]
+/// pub struct AuthController {
+///     sessions: Arc<Sessions>,
+/// }
+///
+/// #[controller("/auth")]
+/// impl AuthController {
+///     #[post("/login")]
+///     async fn login(&self) -> Result<Response> {
+///         // ...check the password first...
+///         let cookie = self.sessions.start(&Login { user_id: 7 }).await?;
+///         Ok(Response::no_content().with_cookie(cookie))
+///     }
+///
+///     #[get("/me")]
+///     async fn me(&self, req: Request) -> Result<String> {
+///         let login = self.sessions.load::<Login>(&req).await?;
+///         let login = login.ok_or_else(|| Error::unauthorized("sign in first"))?;
+///         Ok(login.user_id.to_string())
+///     }
+///
+///     #[post("/logout")]
+///     async fn logout(&self, req: Request) -> Result<Response> {
+///         Ok(Response::no_content().with_cookie(self.sessions.end(&req).await?))
+///     }
+/// }
+///
+/// #[module(
+///     providers(Sessions),
+///     binds(dyn SessionStore => MemorySessionStore),
+///     controllers(AuthController)
+/// )]
+/// pub struct AuthModule;
+/// ```
+pub struct Sessions {
+    store: Arc<dyn SessionStore>,
+    cookie_name: &'static str,
+    ttl: Duration,
+    secure: bool,
+}
+
+impl Sessions {
+    /// Sessions in `store`, with a cookie named `session` that lasts 24 hours.
+    pub fn new(store: Arc<dyn SessionStore>) -> Self {
+        Self {
+            store,
+            cookie_name: "session",
+            ttl: Duration::from_secs(24 * 60 * 60),
+            secure: true,
+        }
+    }
+
+    pub fn cookie_name(mut self, name: &'static str) -> Self {
+        self.cookie_name = name;
+        self
+    }
+
+    /// How long a session lasts after it starts.
+    pub fn ttl(mut self, ttl: Duration) -> Self {
+        self.ttl = ttl;
+        self
+    }
+
+    /// `false` lets the cookie travel over plain HTTP. Only for local development.
+    pub fn secure(mut self, secure: bool) -> Self {
+        self.secure = secure;
+        self
+    }
+
+    /// Start a new session holding `data` and return the cookie to set.
+    ///
+    /// Call this at login even if the browser already has a session: a
+    /// fresh id is what stops session fixation.
+    pub async fn start<T: Serialize>(&self, data: &T) -> Result<Cookie> {
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes)
+            .map_err(|e| Error::internal(format!("no random source: {e}")))?;
+        let id = BASE64.encode(bytes);
+        self.store
+            .save(&id, serde_json::to_string(data)?, self.ttl)
+            .await?;
+        Ok(Cookie::new(self.cookie_name, id)
+            .max_age(self.ttl)
+            .secure(self.secure))
+    }
+
+    /// The data of the request's session, or `None` without a valid one.
+    pub async fn load<T: DeserializeOwned>(&self, req: &Request) -> Result<Option<T>> {
+        let Some(id) = req.cookie(self.cookie_name) else {
+            return Ok(None);
+        };
+        match self.store.load(&id).await? {
+            Some(data) => Ok(Some(serde_json::from_str(&data)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Replace the data of the request's session, keeping its id. Returns
+    /// `false` if there is no valid session to update.
+    pub async fn update<T: Serialize>(&self, req: &Request, data: &T) -> Result<bool> {
+        let Some(id) = req.cookie(self.cookie_name) else {
+            return Ok(false);
+        };
+        if self.store.load(&id).await?.is_none() {
+            return Ok(false);
+        }
+        self.store
+            .save(&id, serde_json::to_string(data)?, self.ttl)
+            .await?;
+        Ok(true)
+    }
+
+    /// End the request's session and return the cookie that removes it.
+    pub async fn end(&self, req: &Request) -> Result<Cookie> {
+        if let Some(id) = req.cookie(self.cookie_name) {
+            self.store.delete(&id).await?;
+        }
+        Ok(Cookie::removal(self.cookie_name).secure(self.secure))
+    }
+}
+
+impl<M: Has<dyn SessionStore>> Injectable<M> for Sessions {
+    async fn build(container: &mut Container) -> Result<Self> {
+        Ok(Self::new(M::resolve(container).await?))
+    }
+}

@@ -837,3 +837,86 @@ pub struct JanitorModule;
 async fn the_scheduler_can_be_injected() {
     assert!(Application::create::<JanitorModule>().await.is_ok());
 }
+
+// -------------------------------------------------------- per-request values
+
+pub struct Pagination {
+    page: u32,
+    size: u32,
+}
+
+impl FromRequest for Pagination {
+    async fn from_request(req: &mut Request) -> Result<Self> {
+        #[derive(serde::Deserialize)]
+        struct Raw {
+            page: Option<u32>,
+            size: Option<u32>,
+        }
+        let raw: Raw = req.query()?;
+        Ok(Self {
+            page: raw.page.unwrap_or(1),
+            size: raw.size.unwrap_or(20).min(100),
+        })
+    }
+}
+
+pub struct Tenant(String);
+
+/// A provider with its own state decides the tenant of each request.
+#[injectable]
+pub struct Tenants;
+
+impl Provide<Tenant> for Tenants {
+    async fn provide(&self, req: &mut Request) -> Result<Tenant> {
+        req.header("x-tenant")
+            .map(|name| Tenant(name.to_owned()))
+            .ok_or_else(|| Error::bad_request("missing tenant"))
+    }
+}
+
+#[injectable]
+pub struct ListController {
+    tenants: Arc<Tenants>,
+}
+
+#[controller("/items")]
+impl ListController {
+    #[get]
+    async fn list(
+        &self,
+        #[extract] page: Pagination,
+        #[from(self.tenants)] tenant: Tenant,
+    ) -> String {
+        format!("{} page={} size={}", tenant.0, page.page, page.size)
+    }
+}
+
+#[module(providers(Tenants), controllers(ListController))]
+pub struct ListModule;
+
+#[tokio::test]
+async fn handlers_take_values_built_per_request() {
+    let app = Application::create::<ListModule>()
+        .await
+        .unwrap()
+        .build()
+        .unwrap();
+
+    let res = app
+        .handle(Request::get("/items?page=3&size=500").with_header("x-tenant", "acme"))
+        .await;
+    assert_eq!(res.body_text(), "acme page=3 size=100");
+    let res = app
+        .handle(Request::get("/items").with_header("x-tenant", "globex"))
+        .await;
+    assert_eq!(res.body_text(), "globex page=1 size=20");
+
+    assert_eq!(
+        app.handle(Request::get("/items")).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    let res = app
+        .handle(Request::get("/items?page=x").with_header("x-tenant", "acme"))
+        .await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+}
