@@ -1,0 +1,220 @@
+//! WebSockets, behind the `ws` feature.
+//!
+//! ```
+//! use rest_rs_http::ws::{self, Message};
+//! use rest_rs_http::{Request, Response, Result};
+//!
+//! async fn echo(mut req: Request) -> Result<Response> {
+//!     ws::upgrade(&mut req, |mut socket| async move {
+//!         // `recv` ends when the client closes or the connection drops.
+//!         while let Some(Ok(message)) = socket.recv().await {
+//!             if socket.send(message).await.is_err() {
+//!                 break;
+//!             }
+//!         }
+//!     })
+//! }
+//! ```
+//!
+//! Browsers do not apply CORS to WebSockets: any site can open one to your
+//! server, and cookies are sent along. If the socket is authenticated by a
+//! cookie, restrict it with [`Options::allow_origins`].
+
+use std::future::Future;
+
+use bytes::Bytes;
+use futures_util::{SinkExt, StreamExt};
+use http::{header, HeaderValue, StatusCode};
+use hyper::upgrade::{OnUpgrade, Upgraded};
+use hyper_util::rt::TokioIo;
+use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
+use tokio_tungstenite::tungstenite::Message as Raw;
+use tokio_tungstenite::WebSocketStream;
+
+use crate::error::{Error, Result};
+use crate::request::Request;
+use crate::response::Response;
+
+/// A message to or from the peer. Pings are answered automatically.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Message {
+    Text(String),
+    Binary(Bytes),
+}
+
+impl Message {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::Text(text.into())
+    }
+
+    /// A text message holding `value` as JSON.
+    pub fn json<T: serde::Serialize + ?Sized>(value: &T) -> Result<Self> {
+        Ok(Self::Text(serde_json::to_string(value)?))
+    }
+}
+
+/// Settings for [`upgrade_with`].
+#[derive(Debug, Clone)]
+pub struct Options {
+    max_message_bytes: usize,
+    allowed_origins: Option<Vec<String>>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            max_message_bytes: 1024 * 1024,
+            allowed_origins: None,
+        }
+    }
+}
+
+impl Options {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The largest message accepted from the client (default 1 MiB). A
+    /// larger one closes the connection.
+    pub fn max_message_bytes(mut self, bytes: usize) -> Self {
+        self.max_message_bytes = bytes;
+        self
+    }
+
+    /// Accept the socket only from pages on these origins, e.g.
+    /// `https://app.example.com`. Other origins, and browsers that send
+    /// none, are answered with `403`.
+    pub fn allow_origins<I, S>(mut self, origins: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.allowed_origins = Some(origins.into_iter().map(Into::into).collect());
+        self
+    }
+}
+
+/// An open WebSocket.
+pub struct WebSocket {
+    inner: WebSocketStream<TokioIo<Upgraded>>,
+}
+
+impl WebSocket {
+    /// The next message, or `None` once the peer has closed the socket.
+    /// An `Err` means the connection broke or the peer violated the
+    /// protocol; the socket is unusable afterwards.
+    pub async fn recv(&mut self) -> Option<Result<Message>> {
+        loop {
+            return match self.inner.next().await? {
+                Ok(Raw::Text(text)) => Some(Ok(Message::Text(text.as_str().to_owned()))),
+                Ok(Raw::Binary(bytes)) => Some(Ok(Message::Binary(bytes))),
+                Ok(Raw::Close(_)) => None,
+                // Pings are answered by the library; nothing to hand over.
+                Ok(_) => continue,
+                Err(e) => Some(Err(
+                    Error::bad_request("websocket failed").with_detail(e.to_string())
+                )),
+            };
+        }
+    }
+
+    /// Send one message. Fails once the peer is gone.
+    pub async fn send(&mut self, message: Message) -> Result<()> {
+        let raw = match message {
+            Message::Text(text) => Raw::text(text),
+            Message::Binary(bytes) => Raw::binary(bytes),
+        };
+        self.inner
+            .send(raw)
+            .await
+            .map_err(|e| Error::bad_request("websocket send failed").with_detail(e.to_string()))
+    }
+
+    /// Say goodbye and close. Dropping the socket closes it too, less politely.
+    pub async fn close(mut self) {
+        let _ = self.inner.close(None).await;
+    }
+}
+
+/// Turn this request into a WebSocket with the default [`Options`].
+/// `handler` runs in its own task once the handshake has completed.
+///
+/// Returns the `101 Switching Protocols` response the handler must return.
+/// A request that is not a WebSocket handshake is a `400`.
+pub fn upgrade<H, Fut>(req: &mut Request, handler: H) -> Result<Response>
+where
+    H: FnOnce(WebSocket) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    upgrade_with(req, Options::default(), handler)
+}
+
+/// [`upgrade`] with explicit [`Options`].
+pub fn upgrade_with<H, Fut>(req: &mut Request, options: Options, handler: H) -> Result<Response>
+where
+    H: FnOnce(WebSocket) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let has_token = |name: &str, token: &str| {
+        req.header(name).is_some_and(|value| {
+            value
+                .split(',')
+                .any(|part| part.trim().eq_ignore_ascii_case(token))
+        })
+    };
+    if !has_token("connection", "upgrade") || !has_token("upgrade", "websocket") {
+        return Err(Error::bad_request("expected a websocket handshake"));
+    }
+    if req.header("sec-websocket-version") != Some("13") {
+        return Err(Error::new(
+            StatusCode::UPGRADE_REQUIRED,
+            "unsupported websocket version",
+        )
+        .with_details(serde_json::json!({ "supported": "13" })));
+    }
+    let key = req
+        .header("sec-websocket-key")
+        .ok_or_else(|| Error::bad_request("missing `sec-websocket-key`"))?;
+    let accept = HeaderValue::from_str(&derive_accept_key(key.as_bytes()))
+        .map_err(|_| Error::bad_request("invalid `sec-websocket-key`"))?;
+
+    if let Some(allowed) = &options.allowed_origins {
+        let origin = req.header("origin").unwrap_or("");
+        if !allowed
+            .iter()
+            .any(|candidate| candidate.eq_ignore_ascii_case(origin))
+        {
+            return Err(Error::forbidden("origin not allowed"));
+        }
+    }
+
+    let on_upgrade = req.take_extension::<OnUpgrade>().ok_or_else(|| {
+        Error::internal(
+            "this connection cannot be upgraded (requests built by hand cannot open a websocket)",
+        )
+    })?;
+
+    tokio::spawn(async move {
+        match on_upgrade.await {
+            Ok(upgraded) => {
+                let mut config = WebSocketConfig::default();
+                config.max_message_size = Some(options.max_message_bytes);
+                config.max_frame_size = Some(options.max_message_bytes);
+                let inner = WebSocketStream::from_raw_socket(
+                    TokioIo::new(upgraded),
+                    Role::Server,
+                    Some(config),
+                )
+                .await;
+                handler(WebSocket { inner }).await;
+            }
+            Err(e) => tracing::debug!(error = %e, "websocket upgrade failed"),
+        }
+    });
+
+    Ok(Response::new(StatusCode::SWITCHING_PROTOCOLS)
+        .with_header(header::CONNECTION, HeaderValue::from_static("upgrade"))
+        .with_header(header::UPGRADE, HeaderValue::from_static("websocket"))
+        .with_header(header::SEC_WEBSOCKET_ACCEPT, accept))
+}

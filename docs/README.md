@@ -17,5 +17,6 @@
 | [쿠키, 인증 토큰, 파일, 보안](13-web-essentials.md) | 쿠키, Bearer 토큰, 정적 파일, 보안 헤더, 요청 수 제한 |
 | [파일 업로드](14-uploads.md) | multipart 업로드, 요청 본문 스트리밍 |
 | [운영](15-operations.md) | 헬스 체크, 메트릭, 예약 작업 |
+| [WebSocket과 HTTPS](16-websocket-tls.md) | 양방향 통신, TLS 직접 처리 |
 
 에이전트가 코드를 작성할 때 지킬 규칙은 저장소 루트의 [`AGENTS.md`](../AGENTS.md)에 있습니다.

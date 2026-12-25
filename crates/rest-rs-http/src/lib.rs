@@ -37,6 +37,10 @@ mod router;
 mod server;
 pub mod sse;
 pub mod stream;
+#[cfg(feature = "tls")]
+pub mod tls;
+#[cfg(feature = "ws")]
+pub mod ws;
 
 pub use blocking::blocking;
 pub use cookie::{Cookie, SameSite};

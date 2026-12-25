@@ -23,8 +23,32 @@ serde_json.workspace = true
 serde_urlencoded.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+rustls = { workspace = true, optional = true }
+tokio-rustls = { workspace = true, optional = true }
+tokio-tungstenite = { workspace = true, optional = true }
+
+[features]
+# WebSocket support: `rest_rs_http::ws`
+ws = ["dep:tokio-tungstenite"]
+# HTTPS support: `rest_rs_http::tls`
+tls = ["dep:rustls", "dep:tokio-rustls"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[[test]]
+name = "ws"
+required-features = ["ws"]
+
+[[test]]
+name = "tls"
+required-features = ["tls"]
 
 [dev-dependencies]
+rcgen = "0.13"
+rustls.workspace = true
+tokio-rustls.workspace = true
+tokio-tungstenite = { workspace = true, features = ["connect"] }
 flate2.workspace = true
 serde_json.workspace = true
 serde.workspace = true

@@ -68,6 +68,10 @@ pub use aspect::{Aspect, JoinPoint, Traced};
 pub use async_trait::async_trait;
 pub use container::Container;
 pub use rest_rs_http as http;
+#[cfg(feature = "tls")]
+pub use rest_rs_http::tls;
+#[cfg(feature = "ws")]
+pub use rest_rs_http::ws;
 pub use rest_rs_http::{
     blocking, files, health, metrics, multipart, sse, stream, Cookie, SameSite,
 };

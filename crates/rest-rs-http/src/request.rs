@@ -298,6 +298,12 @@ impl Request {
         self.extensions.insert(value);
     }
 
+    /// Remove and return a request extension.
+    #[cfg(feature = "ws")]
+    pub(crate) fn take_extension<T: Clone + Send + Sync + 'static>(&mut self) -> Option<T> {
+        self.extensions.remove::<T>()
+    }
+
     /// Request-scoped data previously stored with [`Request::insert`].
     pub fn extension<T: Send + Sync + 'static>(&self) -> Option<&T> {
         self.extensions.get()

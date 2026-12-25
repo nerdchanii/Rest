@@ -1,5 +1,6 @@
 use std::convert::Infallible;
 use std::future::Future;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,7 +10,8 @@ use hyper::body::{Frame, Incoming};
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder;
-use hyper_util::server::graceful::GracefulShutdown;
+use hyper_util::server::graceful::{GracefulShutdown, Watcher};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, ToSocketAddrs};
 use tokio::sync::Semaphore;
 
@@ -52,6 +54,8 @@ pub struct Server {
     header_read_timeout: Duration,
     shutdown_grace: Duration,
     max_connections: Option<usize>,
+    #[cfg(feature = "tls")]
+    tls: Option<crate::tls::TlsConfig>,
 }
 
 impl Server {
@@ -61,6 +65,8 @@ impl Server {
             header_read_timeout: Duration::from_secs(10),
             shutdown_grace: Duration::from_secs(30),
             max_connections: None,
+            #[cfg(feature = "tls")]
+            tls: None,
         }
     }
 
@@ -86,6 +92,14 @@ impl Server {
     /// and file descriptors under a flood of connections.
     pub fn max_connections(mut self, max: usize) -> Self {
         self.max_connections = Some(max.max(1));
+        self
+    }
+
+    /// Serve HTTPS with this certificate. Without it the server speaks
+    /// plain HTTP, which is right behind a TLS-terminating proxy.
+    #[cfg(feature = "tls")]
+    pub fn tls(mut self, config: crate::tls::TlsConfig) -> Self {
+        self.tls = Some(config);
         self
     }
 
@@ -143,38 +157,28 @@ impl Server {
             let _ = stream.set_nodelay(true);
 
             let app = self.app.clone();
-            let service = service_fn(move |req: hyper::Request<Incoming>| {
-                let app = app.clone();
-                async move {
-                    let response = app
-                        .handle(Request::from_hyper(req, app.body_limit, Some(remote_addr)))
-                        .await;
-                    let body = match response.stream {
-                        None => Either::Left(Full::new(response.body)),
-                        Some(stream) => Either::Right(StreamBody::new(stream.map(|chunk| {
-                            // A failed stream aborts the connection so the client
-                            // can tell the body is incomplete.
-                            chunk.map(Frame::data).map_err(|e| {
-                                tracing::error!(error = ?e, "response stream failed");
-                                StreamError
-                            })
-                        }))),
-                    };
-                    let mut out = hyper::Response::new(body);
-                    *out.status_mut() = response.status;
-                    *out.headers_mut() = response.headers;
-                    Ok::<_, Infallible>(out)
-                }
-            });
-
-            let connection = builder
-                .serve_connection(TokioIo::new(stream), service)
-                .into_owned();
-            let connection = graceful.watch(connection);
+            let builder = builder.clone();
+            let watcher = graceful.watcher();
+            #[cfg(feature = "tls")]
+            let tls = self.tls.clone();
+            #[cfg(feature = "tls")]
+            let handshake_timeout = self.header_read_timeout;
             tokio::spawn(async move {
-                if let Err(e) = connection.await {
-                    tracing::debug!(error = %e, "connection closed with error");
+                #[cfg(feature = "tls")]
+                if let Some(tls) = tls {
+                    // A client that never finishes the handshake must not hold the slot.
+                    match tokio::time::timeout(handshake_timeout, tls.acceptor.accept(stream)).await
+                    {
+                        Ok(Ok(stream)) => {
+                            serve_connection(stream, remote_addr, app, builder, watcher).await
+                        }
+                        Ok(Err(e)) => tracing::debug!(error = %e, "TLS handshake failed"),
+                        Err(_) => tracing::debug!("TLS handshake timed out"),
+                    }
+                    drop(slot);
+                    return;
                 }
+                serve_connection(stream, remote_addr, app, builder, watcher).await;
                 drop(slot); // frees the connection slot
             });
         }
@@ -188,6 +192,49 @@ impl Server {
             tracing::warn!(grace = ?self.shutdown_grace, "shutdown grace period elapsed; dropping open connections");
         }
         Ok(())
+    }
+}
+
+/// Serve HTTP on one accepted connection until it closes.
+async fn serve_connection<IO>(
+    stream: IO,
+    remote_addr: SocketAddr,
+    app: App,
+    builder: Builder<TokioExecutor>,
+    watcher: Watcher,
+) where
+    IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let service = service_fn(move |req: hyper::Request<Incoming>| {
+        let app = app.clone();
+        async move {
+            let response = app
+                .handle(Request::from_hyper(req, app.body_limit, Some(remote_addr)))
+                .await;
+            let body = match response.stream {
+                None => Either::Left(Full::new(response.body)),
+                Some(stream) => Either::Right(StreamBody::new(stream.map(|chunk| {
+                    // A failed stream aborts the connection so the client
+                    // can tell the body is incomplete.
+                    chunk.map(Frame::data).map_err(|e| {
+                        tracing::error!(error = ?e, "response stream failed");
+                        StreamError
+                    })
+                }))),
+            };
+            let mut out = hyper::Response::new(body);
+            *out.status_mut() = response.status;
+            *out.headers_mut() = response.headers;
+            Ok::<_, Infallible>(out)
+        }
+    });
+
+    // `with_upgrades` lets a handler take over the connection (WebSocket).
+    let connection = builder
+        .serve_connection_with_upgrades(TokioIo::new(stream), service)
+        .into_owned();
+    if let Err(e) = watcher.watch(connection).await {
+        tracing::debug!(error = %e, "connection closed with error");
     }
 }
 

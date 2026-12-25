@@ -15,6 +15,15 @@ serde.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
+[features]
+# WebSocket support: `rest_rs::ws`
+ws = ["rest-rs-http/ws"]
+# HTTPS support: `rest_rs::tls`
+tls = ["rest-rs-http/tls"]
+
+[package.metadata.docs.rs]
+all-features = true
+
 [dev-dependencies]
 serde.workspace = true
 serde_json.workspace = true
