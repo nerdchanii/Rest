@@ -1,16 +1,36 @@
+use std::pin::Pin;
+
 use bytes::Bytes;
+use futures_util::{Stream, StreamExt};
 use http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 use crate::error::{Error, Result};
 
+pub(crate) type BodyStream = Pin<Box<dyn Stream<Item = Result<Bytes>> + Send>>;
+
 /// An HTTP response: plain data with public fields.
-#[derive(Debug, Clone)]
+///
+/// A response normally carries its whole body in `body`. A response made
+/// with [`Response::stream`] instead sends chunks as they are produced; its
+/// `body` is empty.
 pub struct Response {
     pub status: StatusCode,
     pub headers: HeaderMap,
     pub body: Bytes,
+    pub(crate) stream: Option<BodyStream>,
+}
+
+impl std::fmt::Debug for Response {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Response")
+            .field("status", &self.status)
+            .field("headers", &self.headers)
+            .field("body", &self.body)
+            .field("streaming", &self.stream.is_some())
+            .finish()
+    }
 }
 
 impl Response {
@@ -20,6 +40,7 @@ impl Response {
             status,
             headers: HeaderMap::new(),
             body: Bytes::new(),
+            stream: None,
         }
     }
 
@@ -56,9 +77,39 @@ impl Response {
         self
     }
 
+    /// Replace the body. A streamed body is dropped.
     pub fn with_body(mut self, body: impl Into<Bytes>) -> Self {
         self.body = body.into();
+        self.stream = None;
         self
+    }
+
+    /// `200 OK` whose body is sent chunk by chunk as `stream` yields them.
+    ///
+    /// The easiest way to get a stream is [`crate::stream::channel`]. An `Err`
+    /// item aborts the connection, which is how the client learns the body is
+    /// incomplete. Set a `content-type` with [`Response::with_header`].
+    pub fn stream(stream: impl Stream<Item = Result<Bytes>> + Send + 'static) -> Self {
+        let mut response = Self::new(StatusCode::OK);
+        response.stream = Some(Box::pin(stream));
+        response
+    }
+
+    /// Whether the body is streamed rather than held in `body`.
+    pub fn is_streaming(&self) -> bool {
+        self.stream.is_some()
+    }
+
+    /// The whole body, waiting for a streamed body to end. Handy in tests.
+    pub async fn into_bytes(self) -> Result<Bytes> {
+        let Some(mut stream) = self.stream else {
+            return Ok(self.body);
+        };
+        let mut collected = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            collected.extend_from_slice(&chunk?);
+        }
+        Ok(collected.into())
     }
 
     /// The body as UTF-8 text (lossy). Handy in tests.

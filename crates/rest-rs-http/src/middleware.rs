@@ -2,16 +2,18 @@
 //!
 //! ```no_run
 //! use std::time::Duration;
-//! use rest_rs_http::middleware::{cors, logger, request_id, timeout, Cors};
+//! use rest_rs_http::middleware::{compression, cors, logger, request_id, timeout, Cors};
 //! use rest_rs_http::Router;
 //!
 //! let router = Router::new()
 //!     .middleware(request_id)
 //!     .middleware(logger)
 //!     .middleware(cors(Cors::new().allow_origin("https://app.example.com")))
-//!     .middleware(timeout(Duration::from_secs(30)));
+//!     .middleware(timeout(Duration::from_secs(30)))
+//!     .middleware(compression);
 //! ```
 
+use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -230,5 +232,124 @@ pub fn cors(
             }
             response
         })
+    }
+}
+
+/// Bodies smaller than this are not worth compressing.
+const MIN_COMPRESSED_SIZE: usize = 1024;
+
+/// Compress response bodies with gzip when the client accepts it.
+///
+/// Only text-like bodies (`text/*`, JSON, JavaScript, XML, SVG) of at least
+/// 1 KiB are compressed. Streamed responses, already-encoded responses and
+/// everything else pass through untouched.
+pub async fn compression(req: Request, next: Next) -> Response {
+    let accepts_gzip = req.header("accept-encoding").is_some_and(accepts_gzip);
+    let mut response = next.run(req).await;
+
+    let compressible = !response.is_streaming()
+        && response.body.len() >= MIN_COMPRESSED_SIZE
+        && !response.headers.contains_key(header::CONTENT_ENCODING)
+        && response
+            .headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(is_compressible);
+    if !compressible {
+        return response;
+    }
+
+    // The body differs by `accept-encoding`, so caches must key on it even
+    // when this particular response is not compressed.
+    response
+        .headers
+        .append(header::VARY, HeaderValue::from_static("accept-encoding"));
+    if !accepts_gzip {
+        return response;
+    }
+
+    let mut encoder = flate2::write::GzEncoder::new(
+        Vec::with_capacity(response.body.len() / 2),
+        flate2::Compression::fast(),
+    );
+    let compressed = encoder
+        .write_all(&response.body)
+        .and_then(|()| encoder.finish());
+    match compressed {
+        Ok(compressed) if compressed.len() < response.body.len() => {
+            response.body = compressed.into();
+            response
+                .headers
+                .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+            response.headers.remove(header::CONTENT_LENGTH);
+            response
+        }
+        _ => response,
+    }
+}
+
+/// Whether an `accept-encoding` value allows gzip (`gzip` or `*`, with `q` not 0).
+fn accepts_gzip(accept_encoding: &str) -> bool {
+    accept_encoding.split(',').any(|entry| {
+        let mut parts = entry.split(';');
+        let coding = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+        let refused = parts.any(|param| {
+            let param = param.trim().to_ascii_lowercase();
+            param
+                .strip_prefix("q=")
+                .is_some_and(|q| q.trim().parse::<f32>().is_ok_and(|q| q == 0.0))
+        });
+        (coding == "gzip" || coding == "*") && !refused
+    })
+}
+
+fn is_compressible(content_type: &str) -> bool {
+    let media_type = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    media_type.starts_with("text/") && media_type != "text/event-stream"
+        || media_type.ends_with("json")
+        || media_type.ends_with("xml")
+        || matches!(
+            media_type.as_str(),
+            "application/javascript" | "image/svg+xml"
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{accepts_gzip, is_compressible};
+
+    #[test]
+    fn accept_encoding_is_parsed() {
+        assert!(accepts_gzip("gzip"));
+        assert!(accepts_gzip("br, GZIP;q=0.8"));
+        assert!(accepts_gzip("*"));
+        assert!(!accepts_gzip("br, deflate"));
+        assert!(!accepts_gzip("gzip;q=0"));
+        assert!(!accepts_gzip("gzip; q=0.0, br"));
+    }
+
+    #[test]
+    fn only_text_like_types_are_compressible() {
+        for yes in [
+            "text/html; charset=utf-8",
+            "application/json",
+            "application/problem+json",
+            "image/svg+xml",
+        ] {
+            assert!(is_compressible(yes), "{yes}");
+        }
+        for no in [
+            "image/png",
+            "application/octet-stream",
+            "text/event-stream",
+            "application/zip",
+        ] {
+            assert!(!is_compressible(no), "{no}");
+        }
     }
 }

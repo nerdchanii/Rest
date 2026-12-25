@@ -8,6 +8,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+static DRIP_STOPPED_AFTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 struct Running {
     addr: std::net::SocketAddr,
     stop: oneshot::Sender<()>,
@@ -26,8 +28,34 @@ async fn start(configure: impl FnOnce(Server) -> Server) -> Running {
         panic!("kaboom")
     }
 
+    async fn drip(_req: Request) -> rest_rs_http::Response {
+        let (sender, body) = rest_rs_http::stream::channel(1);
+        tokio::spawn(async move {
+            let mut sent = 0;
+            // Stops as soon as the client is gone.
+            while sender.send(format!("chunk {sent};")).await.is_ok() {
+                sent += 1;
+                tokio::time::sleep(Duration::from_millis(40)).await;
+            }
+            DRIP_STOPPED_AFTER.store(sent, std::sync::atomic::Ordering::SeqCst);
+        });
+        rest_rs_http::Response::stream(body)
+    }
+    async fn cut(_req: Request) -> rest_rs_http::Response {
+        let (sender, body) = rest_rs_http::stream::channel(1);
+        tokio::spawn(async move {
+            let _ = sender.send("partial").await;
+            sender
+                .fail(rest_rs_http::Error::internal("source failed"))
+                .await;
+        });
+        rest_rs_http::Response::stream(body)
+    }
+
     let app = Router::new()
         .body_limit(16)
+        .get("/drip", drip)
+        .get("/cut", cut)
         .get("/", |_req: Request| async { "ok" })
         .post("/echo", echo)
         .get("/slow", slow)
@@ -164,4 +192,55 @@ async fn shutdown_does_not_wait_past_the_grace_period() {
         started.elapsed()
     );
     let _ = in_flight.await;
+}
+
+#[tokio::test]
+async fn streams_chunks_as_they_are_produced_and_stops_when_the_client_leaves() {
+    let server = start(|s| s).await;
+    let mut stream = TcpStream::connect(server.addr).await.unwrap();
+    stream
+        .write_all(b"GET /drip HTTP/1.1\r\nhost: test\r\n\r\n")
+        .await
+        .unwrap();
+
+    // Read until the third chunk has arrived, then hang up mid-response.
+    let mut received = String::new();
+    let mut buffer = [0u8; 1024];
+    while !received.contains("chunk 2;") {
+        let read = stream.read(&mut buffer).await.unwrap();
+        assert!(read > 0, "connection closed early: {received}");
+        received.push_str(&String::from_utf8_lossy(&buffer[..read]));
+    }
+    assert!(received.starts_with("HTTP/1.1 200 OK"), "{received}");
+    assert!(
+        received
+            .to_ascii_lowercase()
+            .contains("transfer-encoding: chunked"),
+        "{received}"
+    );
+    assert!(
+        !received.contains("chunk 9;"),
+        "chunks must arrive as produced, not all at the end"
+    );
+    drop(stream);
+
+    // The producer notices the disconnect and stops instead of running forever.
+    for _ in 0..100 {
+        if DRIP_STOPPED_AFTER.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the producer kept running after the client disconnected");
+}
+
+#[tokio::test]
+async fn a_failed_stream_ends_without_the_final_chunk_marker() {
+    let server = start(|s| s).await;
+    let response = exchange(server.addr, &get("/cut")).await;
+    assert!(response.contains("partial"), "{response}");
+    assert!(
+        !response.ends_with("0\r\n\r\n"),
+        "a failed body must not look complete: {response:?}"
+    );
 }

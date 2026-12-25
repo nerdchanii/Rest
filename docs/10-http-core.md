@@ -44,6 +44,18 @@ async fn main() -> Result<()> {
 | `req.insert(value)` / `req.extension::<T>()` / `req.require::<T>()` | 요청 범위 데이터 | `require`는 없으면 `500` |
 | `req.method`, `req.uri`, `req.headers`, `req.path()` | 원본 정보 | |
 
+## Response
+
+| 만드는 법 | 내용 |
+|---|---|
+| `Response::text(body)` | `200`, 텍스트 |
+| `Response::json(&value)` | `200`, JSON |
+| `Response::new(status)` | 본문 없는 응답 |
+| `Response::stream(stream)` | 청크 단위로 보내는 응답 ([스트리밍과 SSE](11-streaming.md)) |
+| `.with_status(..)`, `.with_header(..)`, `.with_body(..)` | 일부 교체 |
+
+- `status`, `headers`, `body`는 공개 필드입니다.
+
 ## Router
 
 | 메서드 | 내용 |

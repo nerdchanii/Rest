@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use rest_rs_http::middleware::{cors, request_id, timeout, Cors, RequestId};
+use rest_rs_http::middleware::{compression, cors, request_id, timeout, Cors, RequestId};
+use rest_rs_http::sse::{self, Event};
+use rest_rs_http::{header, stream, HeaderValue};
 use rest_rs_http::{Json, Method, Next, Request, Response, Result, Router, StatusCode};
 use serde::Deserialize;
 
@@ -219,5 +221,169 @@ async fn json_bodies_must_be_declared_as_json() {
             )
             .await;
         assert_eq!(res.status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{refused}");
+    }
+}
+
+#[tokio::test]
+async fn streamed_bodies_arrive_in_order_and_end_when_the_sender_is_dropped() {
+    async fn rows(_req: Request) -> Response {
+        let (sender, body) = stream::channel(2);
+        tokio::spawn(async move {
+            for row in 0..5 {
+                if sender.send(format!("row {row}\n")).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Response::stream(body)
+    }
+    let app = Router::new().get("/rows", rows).build().unwrap();
+
+    let res = app.handle(Request::get("/rows")).await;
+    assert!(res.is_streaming());
+    assert!(res.body.is_empty());
+    assert_eq!(
+        res.into_bytes().await.unwrap(),
+        "row 0\nrow 1\nrow 2\nrow 3\nrow 4\n"
+    );
+
+    // HEAD gets the headers only.
+    let res = app.handle(Request::new(Method::HEAD, "/rows")).await;
+    assert!(!res.is_streaming());
+}
+
+#[tokio::test]
+async fn a_failed_stream_surfaces_as_an_error_not_a_short_body() {
+    async fn broken(_req: Request) -> Response {
+        let (sender, body) = stream::channel(2);
+        tokio::spawn(async move {
+            let _ = sender.send("partial").await;
+            sender
+                .fail(rest_rs_http::Error::internal("disk read failed"))
+                .await;
+        });
+        Response::stream(body)
+    }
+    let app = Router::new().get("/", broken).build().unwrap();
+    assert!(app
+        .handle(Request::get("/"))
+        .await
+        .into_bytes()
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn server_sent_events() {
+    async fn feed(_req: Request) -> Response {
+        let (events, response) = sse::channel(4);
+        tokio::spawn(async move {
+            let _ = events.send(Event::new("hello")).await;
+            let _ = events
+                .send(
+                    Event::json(&serde_json::json!({ "n": 1 }))
+                        .unwrap()
+                        .event("count")
+                        .id("1"),
+                )
+                .await;
+        });
+        response
+    }
+    let app = Router::new().get("/feed", feed).build().unwrap();
+
+    let res = app.handle(Request::get("/feed")).await;
+    assert_eq!(res.headers["content-type"], "text/event-stream");
+    assert_eq!(res.headers["cache-control"], "no-cache");
+    let body = res.into_bytes().await.unwrap();
+    assert_eq!(
+        body,
+        "data: hello\n\nevent: count\nid: 1\ndata: {\"n\":1}\n\n"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_event_streams_send_keep_alive_comments() {
+    use futures_util::StreamExt;
+
+    let (events, response) = sse::channel(1);
+    let mut body =
+        Box::pin(futures_util::stream::once(async { response }).then(|r| r.into_bytes()));
+    let reader = tokio::spawn(async move { body.next().await });
+
+    // Nothing is sent for 31 seconds: two keep-alives, then one event.
+    tokio::time::sleep(Duration::from_secs(31)).await;
+    events.send(Event::new("late")).await.unwrap();
+    drop(events);
+
+    let bytes = reader.await.unwrap().unwrap().unwrap();
+    assert_eq!(bytes, ": keep-alive\n\n: keep-alive\n\ndata: late\n\n");
+}
+
+fn gunzip(bytes: &[u8]) -> String {
+    use std::io::Read;
+    let mut out = String::new();
+    flate2::read::GzDecoder::new(bytes)
+        .read_to_string(&mut out)
+        .unwrap();
+    out
+}
+
+#[tokio::test]
+async fn compression_applies_only_where_it_helps() {
+    async fn big_json(_req: Request) -> Json<Vec<String>> {
+        Json(vec!["the same words again and again".to_owned(); 100])
+    }
+    async fn small(_req: Request) -> &'static str {
+        "tiny"
+    }
+    async fn image(_req: Request) -> Response {
+        Response::new(StatusCode::OK)
+            .with_header(header::CONTENT_TYPE, HeaderValue::from_static("image/png"))
+            .with_body(vec![7u8; 4096])
+    }
+    async fn events(_req: Request) -> Response {
+        let (sender, response) = sse::channel(1);
+        tokio::spawn(async move {
+            let _ = sender.send(Event::new("x".repeat(4096))).await;
+        });
+        response
+    }
+    let app = Router::new()
+        .middleware(compression)
+        .get("/big", big_json)
+        .get("/small", small)
+        .get("/image", image)
+        .get("/events", events)
+        .build()
+        .unwrap();
+    let gzip = |path: &str| Request::get(path).with_header("accept-encoding", "gzip, br");
+
+    let plain = app.handle(Request::get("/big")).await;
+    assert!(!plain.headers.contains_key("content-encoding"));
+    assert_eq!(
+        plain.headers["vary"], "accept-encoding",
+        "caches must know the body varies"
+    );
+
+    let res = app.handle(gzip("/big")).await;
+    assert_eq!(res.headers["content-encoding"], "gzip");
+    assert_eq!(res.headers["vary"], "accept-encoding");
+    assert!(
+        res.body.len() < plain.body.len() / 4,
+        "{} vs {}",
+        res.body.len(),
+        plain.body.len()
+    );
+    assert_eq!(gunzip(&res.body), plain.body_text());
+
+    let res = app
+        .handle(Request::get("/big").with_header("accept-encoding", "gzip;q=0"))
+        .await;
+    assert!(!res.headers.contains_key("content-encoding"));
+
+    for untouched in ["/small", "/image", "/events"] {
+        let res = app.handle(gzip(untouched)).await;
+        assert!(!res.headers.contains_key("content-encoding"), "{untouched}");
     }
 }

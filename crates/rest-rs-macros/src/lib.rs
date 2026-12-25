@@ -6,6 +6,7 @@ mod aspect;
 mod controller;
 mod injectable;
 mod module;
+mod retry;
 mod validate;
 
 use proc_macro::TokenStream;
@@ -118,6 +119,31 @@ pub fn module(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn around(attr: TokenStream, item: TokenStream) -> TokenStream {
     expand(aspect::expand(attr.into(), item.into()))
+}
+
+/// Run an `async` method again when it returns `Err`.
+///
+/// ```ignore
+/// impl PaymentClient {
+///     #[retry(times = 3, delay_ms = 100, when = is_transient)]
+///     pub async fn charge(&self, order: OrderId, amount: u64) -> Result<Receipt, GatewayError> { /* ... */ }
+/// }
+///
+/// fn is_transient(error: &GatewayError) -> bool {
+///     matches!(error, GatewayError::Timeout | GatewayError::Unavailable)
+/// }
+/// ```
+///
+/// * `times` — total attempts, including the first (required, at least 2)
+/// * `delay_ms` — wait before the second attempt; doubles each time, capped at 30s (default 0)
+/// * `when` — `fn(&E) -> bool` deciding whether an error is worth retrying (default: always)
+///
+/// The method must return `Result`, and every argument must be `Clone`
+/// (references are), because each attempt gets its own copy.
+/// Only retry operations that are safe to repeat.
+#[proc_macro_attribute]
+pub fn retry(attr: TokenStream, item: TokenStream) -> TokenStream {
+    expand(retry::expand(attr.into(), item.into()))
 }
 
 /// Derive `Validate` from `#[validate(...)]` rules on the fields.

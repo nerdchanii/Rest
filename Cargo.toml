@@ -15,6 +15,7 @@ rest-rs = { path = "crates/rest-rs", version = "0.1.0" }
 
 async-trait = "0.1"
 bytes = "1"
+flate2 = "1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 http = "1"
 http-body-util = "0.1"

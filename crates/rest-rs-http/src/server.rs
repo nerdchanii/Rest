@@ -2,9 +2,9 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::time::Duration;
 
-use bytes::Bytes;
-use http_body_util::Full;
-use hyper::body::Incoming;
+use futures_util::StreamExt;
+use http_body_util::{Either, Full, StreamBody};
+use hyper::body::{Frame, Incoming};
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder;
@@ -119,10 +119,21 @@ impl Server {
                 let app = app.clone();
                 async move {
                     let response = app.handle(Request::from_hyper(req, app.body_limit)).await;
-                    let mut out = hyper::Response::new(Full::new(response.body));
+                    let body = match response.stream {
+                        None => Either::Left(Full::new(response.body)),
+                        Some(stream) => Either::Right(StreamBody::new(stream.map(|chunk| {
+                            // A failed stream aborts the connection so the client
+                            // can tell the body is incomplete.
+                            chunk.map(Frame::data).map_err(|e| {
+                                tracing::error!(error = ?e, "response stream failed");
+                                StreamError
+                            })
+                        }))),
+                    };
+                    let mut out = hyper::Response::new(body);
                     *out.status_mut() = response.status;
                     *out.headers_mut() = response.headers;
-                    Ok::<hyper::Response<Full<Bytes>>, Infallible>(out)
+                    Ok::<_, Infallible>(out)
                 }
             });
 
@@ -175,3 +186,15 @@ async fn shutdown_signal() {
     #[cfg(not(unix))]
     ctrl_c.await;
 }
+
+/// Reported to hyper when a response stream yields an error.
+#[derive(Debug)]
+struct StreamError;
+
+impl std::fmt::Display for StreamError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("response stream failed")
+    }
+}
+
+impl std::error::Error for StreamError {}

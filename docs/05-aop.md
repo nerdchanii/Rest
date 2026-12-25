@@ -63,8 +63,11 @@ Application::create::<AppModule>()
 | `request_id` | `x-request-id`를 받거나 생성해 요청과 응답에 붙임 |
 | `timeout(Duration)` | 시간이 넘으면 `503` |
 | `cors(Cors)` | preflight 응답과 CORS 헤더. 기본은 모든 출처 차단 |
+| `compression` | 클라이언트가 gzip을 받으면 응답 본문을 압축 |
 
 - `request_id`를 `logger`보다 먼저 추가해야 로그에 ID가 찍힙니다.
+- `compression`은 1 KiB 이상의 텍스트 계열 본문(`text/*`, JSON, JavaScript, XML, SVG)만 압축합니다. 이미지, 스트리밍 응답, 이미 인코딩된 응답은 그대로 둡니다.
+- `compression`은 가장 나중에 추가합니다. 다른 미들웨어가 본문을 다 만든 뒤에 압축해야 하기 때문입니다.
 - `Cors`에서 `allow_any_origin`과 `allow_credentials`를 함께 쓰면 부팅 때 panic합니다. 임의의 사이트가 사용자 쿠키로 요청할 수 있게 되기 때문입니다.
 
 ## 가드
@@ -198,7 +201,46 @@ impl Aspect for Transactional {
 - `Result`가 아닌 타입을 반환하는 메서드는 항상 `false`입니다.
 - 트랜잭션 핸들을 본문에 전달하는 방법(예: task-local)은 DB 라이브러리 쪽에서 정해야 합니다. Rest.rs는 DB 연동을 내장하지 않았습니다.
 
-### 현재 한계
+## 재시도
 
-- 본문을 다시 실행할 수 없습니다. 재시도 애스펙트는 아직 만들 수 없습니다.
-- 에러의 내용(어떤 에러인지)은 볼 수 없고, 실패 여부만 알 수 있습니다.
+`#[retry]`는 `Err`를 반환한 `async` 메서드를 다시 실행합니다.
+
+```rust
+impl PaymentClient {
+    #[retry(times = 3, delay_ms = 100, when = is_transient)]
+    pub async fn charge(&self, order: OrderId, amount: u64) -> Result<Receipt, GatewayError> {
+        self.http.post(/* ... */).await
+    }
+}
+
+fn is_transient(error: &GatewayError) -> bool {
+    matches!(error, GatewayError::Timeout | GatewayError::Unavailable)
+}
+```
+
+| 옵션 | 의미 | 기본값 |
+|---|---|---|
+| `times` | 첫 시도를 포함한 총 시도 횟수 (2 이상) | 필수 |
+| `delay_ms` | 두 번째 시도 전 대기 시간. 매번 두 배, 최대 30초 | 0 |
+| `when` | 재시도할 에러인지 판단하는 `fn(&E) -> bool` | 항상 재시도 |
+
+- 메서드는 `Result`를 반환해야 합니다.
+- 모든 인자는 `Clone`이어야 합니다. 시도마다 복사본을 쓰기 때문입니다. 참조(`&T`)는 그대로 됩니다.
+- 에러 타입은 `Debug`여야 합니다. 실패한 시도는 `warn` 레벨로 기록됩니다.
+- **반복해도 안전한 작업에만 씁니다.** 결제처럼 중복되면 안 되는 호출에는 멱등 키가 필요합니다.
+- `when`을 지정해 일시적 오류만 재시도합니다. 입력 오류(4xx)를 재시도하면 부하만 늘어납니다.
+
+### 애스펙트와 함께 쓰기
+
+위에 적은 것이 바깥입니다.
+
+```rust
+#[around(Traced)]       // 재시도 전체를 한 번의 호출로 측정
+#[retry(times = 3)]
+pub async fn fetch(&self, id: u64) -> Result<Item> { /* ... */ }
+```
+
+## 애스펙트의 한계
+
+- 애스펙트(`#[around]`) 자체는 본문을 다시 실행할 수 없습니다. 재시도는 `#[retry]`를 씁니다.
+- 애스펙트는 에러의 내용(어떤 에러인지)은 볼 수 없고, 실패 여부만 알 수 있습니다.

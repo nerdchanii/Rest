@@ -29,6 +29,8 @@ mod request;
 mod response;
 mod router;
 mod server;
+pub mod sse;
+pub mod stream;
 
 pub use error::{Error, Result};
 pub use request::Request;

@@ -512,3 +512,206 @@ async fn domain_errors_convert_with_question_mark() {
         StatusCode::NOT_FOUND
     );
 }
+
+// -------------------------------------------------------------------- retry
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum GatewayError {
+    Timeout,
+    Declined,
+}
+
+fn is_transient(error: &GatewayError) -> bool {
+    *error == GatewayError::Timeout
+}
+
+/// Fails with the scripted errors, then succeeds.
+pub struct Gateway {
+    script: Mutex<Vec<GatewayError>>,
+    calls: Mutex<Vec<String>>,
+}
+
+impl Gateway {
+    fn failing_with(script: Vec<GatewayError>) -> Self {
+        Self {
+            script: Mutex::new(script),
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn attempt(&self, order: &str, amount: u64) -> std::result::Result<String, GatewayError> {
+        self.calls.lock().unwrap().push(format!("{order}:{amount}"));
+        let mut script = self.script.lock().unwrap();
+        if script.is_empty() {
+            Ok(format!("receipt for {order}"))
+        } else {
+            Err(script.remove(0))
+        }
+    }
+
+    #[retry(times = 3)]
+    async fn charge(
+        &self,
+        order: String,
+        amount: u64,
+    ) -> std::result::Result<String, GatewayError> {
+        // `order` is moved here on every attempt, so it must be cloned per attempt.
+        let order: String = order;
+        self.attempt(&order, amount)
+    }
+
+    #[retry(times = 5, delay_ms = 100, when = is_transient)]
+    async fn charge_carefully(&self, order: &str) -> std::result::Result<String, GatewayError> {
+        self.attempt(order, 1)
+    }
+}
+
+#[tokio::test]
+async fn retry_runs_again_until_it_succeeds() {
+    let gateway = Gateway::failing_with(vec![GatewayError::Timeout, GatewayError::Timeout]);
+    assert_eq!(
+        gateway.charge("o-1".into(), 500).await,
+        Ok("receipt for o-1".into())
+    );
+    assert_eq!(
+        gateway.calls(),
+        ["o-1:500", "o-1:500", "o-1:500"],
+        "each attempt sees the same arguments"
+    );
+}
+
+#[tokio::test]
+async fn retry_gives_up_after_the_last_attempt() {
+    let gateway = Gateway::failing_with(vec![GatewayError::Timeout; 10]);
+    assert_eq!(
+        gateway.charge("o-2".into(), 1).await,
+        Err(GatewayError::Timeout)
+    );
+    assert_eq!(gateway.calls().len(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn retry_skips_errors_that_are_not_worth_retrying_and_backs_off() {
+    let gateway = Gateway::failing_with(vec![GatewayError::Declined]);
+    assert_eq!(
+        gateway.charge_carefully("o-3").await,
+        Err(GatewayError::Declined)
+    );
+    assert_eq!(gateway.calls().len(), 1, "a declined card is not retried");
+
+    let gateway = Gateway::failing_with(vec![GatewayError::Timeout, GatewayError::Timeout]);
+    let started = tokio::time::Instant::now();
+    assert!(gateway.charge_carefully("o-4").await.is_ok());
+    assert_eq!(
+        started.elapsed(),
+        std::time::Duration::from_millis(100 + 200),
+        "the delay doubles"
+    );
+}
+
+// -------------------------------------------------------------- transactions
+
+/// Commits when the method succeeds, rolls back when it returns `Err`.
+#[derive(Default)]
+pub struct Transactional {
+    events: Mutex<Vec<&'static str>>,
+}
+
+impl Aspect for Transactional {
+    async fn around<T, F>(&self, point: JoinPoint<T>, call: F) -> T
+    where
+        F: Future<Output = T> + Send,
+        T: Send,
+    {
+        self.events.lock().unwrap().push("begin");
+        let output = call.await;
+        let end = if point.failed(&output) {
+            "rollback"
+        } else {
+            "commit"
+        };
+        self.events.lock().unwrap().push(end);
+        output
+    }
+}
+
+pub struct Ledger {
+    tx: Transactional,
+}
+
+impl Ledger {
+    #[around(self.tx)]
+    async fn transfer(&self, amount: i64) -> Result<i64> {
+        if amount <= 0 {
+            return Err(Error::bad_request("amount must be positive"));
+        }
+        Ok(amount)
+    }
+
+    #[around(self.tx)]
+    async fn balance(&self) -> i64 {
+        42
+    }
+}
+
+#[tokio::test]
+async fn an_aspect_can_commit_or_roll_back_by_outcome() {
+    let ledger = Ledger {
+        tx: Transactional::default(),
+    };
+    assert_eq!(ledger.transfer(10).await.unwrap(), 10);
+    assert!(ledger.transfer(-1).await.is_err());
+    assert_eq!(ledger.balance().await, 42);
+    assert_eq!(
+        *ledger.tx.events.lock().unwrap(),
+        ["begin", "commit", "begin", "rollback", "begin", "commit"],
+        "a method that does not return Result never counts as failed"
+    );
+}
+
+// ------------------------------------------------------------- streaming route
+
+#[injectable]
+pub struct FeedController;
+
+#[controller("/feed")]
+impl FeedController {
+    #[get]
+    async fn feed(&self) -> Response {
+        let (events, response) = rest_rs::sse::channel(4);
+        tokio::spawn(async move {
+            for n in 1..=3 {
+                if events
+                    .send(rest_rs::sse::Event::new(n.to_string()))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        response
+    }
+}
+
+#[module(controllers(FeedController))]
+pub struct FeedModule;
+
+#[tokio::test]
+async fn a_controller_can_return_an_event_stream() {
+    let app = Application::create::<FeedModule>()
+        .await
+        .unwrap()
+        .build()
+        .unwrap();
+    let res = app.handle(Request::get("/feed")).await;
+    assert_eq!(res.headers["content-type"], "text/event-stream");
+    assert_eq!(
+        res.into_bytes().await.unwrap(),
+        "data: 1\n\ndata: 2\n\ndata: 3\n\n"
+    );
+}
