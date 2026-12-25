@@ -7,6 +7,7 @@ mod controller;
 mod injectable;
 mod module;
 mod retry;
+mod schema;
 mod transactional;
 mod validate;
 
@@ -171,6 +172,18 @@ pub fn transactional(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_derive(Validate, attributes(validate))]
 pub fn derive_validate(input: TokenStream) -> TokenStream {
     expand(validate::expand(input.into()))
+}
+
+/// Derive `rest_rs::openapi::Schema`: the JSON shape of a type, for the
+/// generated OpenAPI document.
+///
+/// Works on structs with named fields and on enums whose variants carry no
+/// data. Doc comments become descriptions. `#[serde(rename)]`,
+/// `#[serde(rename_all)]`, `#[serde(skip)]` and `#[serde(default)]` are
+/// respected so the schema matches the JSON.
+#[proc_macro_derive(Schema, attributes(serde))]
+pub fn derive_schema(input: TokenStream) -> TokenStream {
+    expand(schema::expand(input.into()))
 }
 
 fn expand(result: syn::Result<proc_macro2::TokenStream>) -> TokenStream {

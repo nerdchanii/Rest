@@ -21,6 +21,53 @@ enum Body {
     Empty,
     Bytes(Bytes),
     Incoming(Incoming),
+    /// A body handed back by a tower layer.
+    #[cfg(feature = "tower")]
+    Boxed(http_body_util::combinators::BoxBody<Bytes, crate::tower::BodyError>),
+}
+
+fn too_large() -> Error {
+    Error::new(StatusCode::PAYLOAD_TOO_LARGE, "request body too large")
+}
+
+fn read_error(error: Box<dyn std::error::Error + Send + Sync>) -> Error {
+    if error.downcast_ref::<LengthLimitError>().is_some() {
+        too_large()
+    } else {
+        Error::bad_request("failed to read request body").with_detail(error)
+    }
+}
+
+async fn collect_limited<B>(body: B, limit: usize) -> Result<Bytes>
+where
+    B: hyper::body::Body<Data = Bytes>,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    match Limited::new(body, limit).collect().await {
+        Ok(collected) => Ok(collected.to_bytes()),
+        Err(e) => Err(read_error(e)),
+    }
+}
+
+fn stream_limited<B>(body: B, max_bytes: u64) -> BoxStream<'static, Result<Bytes>>
+where
+    B: hyper::body::Body<Data = Bytes> + Send + 'static,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let limit = usize::try_from(max_bytes).unwrap_or(usize::MAX);
+    Box::pin(
+        Limited::new(body, limit)
+            .into_data_stream()
+            .map(|chunk| chunk.map_err(read_error)),
+    )
+}
+
+/// What a request keeps besides its HTTP parts, carried through a tower layer.
+#[cfg(feature = "tower")]
+#[derive(Clone)]
+pub(crate) struct Carried {
+    body_limit: usize,
+    remote_addr: Option<SocketAddr>,
 }
 
 /// An incoming HTTP request.
@@ -174,29 +221,19 @@ impl Request {
                 self.body = Body::Bytes(bytes.clone());
                 Ok(bytes)
             }
-            Body::Incoming(incoming) => {
+            body => {
                 // Refuse oversized bodies up front when the client declares the size.
                 let declared = self
                     .header("content-length")
                     .and_then(|v| v.parse::<u64>().ok());
                 if declared.is_some_and(|length| length > self.body_limit as u64) {
-                    return Err(Error::new(
-                        StatusCode::PAYLOAD_TOO_LARGE,
-                        "request body too large",
-                    ));
+                    return Err(too_large());
                 }
-                let collected = Limited::new(incoming, self.body_limit).collect().await;
-                let bytes = match collected {
-                    Ok(body) => body.to_bytes(),
-                    Err(e) if e.downcast_ref::<LengthLimitError>().is_some() => {
-                        return Err(Error::new(
-                            StatusCode::PAYLOAD_TOO_LARGE,
-                            "request body too large",
-                        ));
-                    }
-                    Err(e) => {
-                        return Err(Error::bad_request("failed to read request body").with_detail(e))
-                    }
+                let bytes = match body {
+                    Body::Incoming(incoming) => collect_limited(incoming, self.body_limit).await?,
+                    #[cfg(feature = "tower")]
+                    Body::Boxed(boxed) => collect_limited(boxed, self.body_limit).await?,
+                    Body::Empty | Body::Bytes(_) => unreachable!("handled above"),
                 };
                 self.body = Body::Bytes(bytes.clone());
                 Ok(bytes)
@@ -224,23 +261,9 @@ impl Request {
                 Body::Bytes(bytes) => {
                     Box::pin(futures_util::stream::once(async move { Ok(bytes) }))
                 }
-                Body::Incoming(incoming) => {
-                    let limit = usize::try_from(max_bytes).unwrap_or(usize::MAX);
-                    Box::pin(
-                        Limited::new(incoming, limit)
-                            .into_data_stream()
-                            .map(move |chunk| {
-                                chunk.map_err(|e| {
-                                    if e.downcast_ref::<LengthLimitError>().is_some() {
-                                        too_large()
-                                    } else {
-                                        Error::bad_request("failed to read request body")
-                                            .with_detail(e)
-                                    }
-                                })
-                            }),
-                    )
-                }
+                Body::Incoming(incoming) => stream_limited(incoming, max_bytes),
+                #[cfg(feature = "tower")]
+                Body::Boxed(boxed) => stream_limited(boxed, max_bytes),
             };
         stream
     }
@@ -334,6 +357,53 @@ impl Request {
             body: Body::Incoming(body),
             body_limit,
             remote_addr,
+            route: None,
+        }
+    }
+
+    #[cfg(feature = "tower")]
+    pub(crate) fn into_parts(self) -> (http::request::Parts, crate::tower::Body, Carried) {
+        let body = match self.body {
+            Body::Empty => crate::tower::Body::new(http_body_util::Empty::new()),
+            Body::Bytes(bytes) => crate::tower::Body::new(http_body_util::Full::new(bytes)),
+            Body::Incoming(incoming) => crate::tower::Body::new(incoming),
+            Body::Boxed(body) => crate::tower::Body::new(body),
+        };
+        let mut request = http::Request::new(());
+        *request.method_mut() = self.method;
+        *request.uri_mut() = self.uri;
+        *request.headers_mut() = self.headers;
+        *request.extensions_mut() = self.extensions;
+        let (parts, ()) = request.into_parts();
+        (
+            parts,
+            body,
+            Carried {
+                body_limit: self.body_limit,
+                remote_addr: self.remote_addr,
+            },
+        )
+    }
+
+    #[cfg(feature = "tower")]
+    pub(crate) fn from_parts<B>(parts: http::request::Parts, body: B, carried: Carried) -> Self
+    where
+        B: http_body::Body<Data = Bytes> + Send + Sync + 'static,
+        B::Error: std::fmt::Display,
+    {
+        use http_body_util::BodyExt;
+        Self {
+            method: parts.method,
+            uri: parts.uri,
+            headers: parts.headers,
+            extensions: parts.extensions,
+            params: Vec::new(),
+            body: Body::Boxed(
+                body.map_err(|e| crate::tower::BodyError(e.to_string()))
+                    .boxed(),
+            ),
+            body_limit: carried.body_limit,
+            remote_addr: carried.remote_addr,
             route: None,
         }
     }

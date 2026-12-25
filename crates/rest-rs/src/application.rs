@@ -12,6 +12,7 @@ use crate::{Container, Module};
 pub struct Application {
     router: Router,
     hooks: Vec<LifecycleHook>,
+    operations: Vec<crate::openapi::Operation>,
     configure_server: Box<dyn FnOnce(Server) -> Server + Send>,
 }
 
@@ -64,6 +65,26 @@ impl Application {
         self
     }
 
+    /// Serve an OpenAPI 3.1 description of every controller route at `path`.
+    /// See [`crate::openapi`].
+    pub fn openapi(mut self, path: &str, info: crate::openapi::Info) -> Self {
+        // The document never changes after startup: serialize it once.
+        let document = rest_rs_http::Response::json(&self.openapi_document(&info));
+        let (headers, body) = (document.headers, document.body);
+        self.router = self.router.get(path, move |_req: Request| {
+            let mut response =
+                rest_rs_http::Response::new(rest_rs_http::StatusCode::OK).with_body(body.clone());
+            response.headers = headers.clone();
+            async move { response }
+        });
+        self
+    }
+
+    /// The OpenAPI document as JSON, e.g. to write it to a file in a test.
+    pub fn openapi_document(&self, info: &crate::openapi::Info) -> serde_json::Value {
+        crate::openapi::document(info, &self.operations)
+    }
+
     /// Finish without binding a port. Tests call [`App::handle`] on the result.
     ///
     /// `on_shutdown` hooks do not run for an app built this way.
@@ -112,12 +133,14 @@ impl<M: Module> ApplicationBuilder<M> {
         let mut router = Router::new();
         M::register(&mut self.container, &mut router).await?;
         let hooks = self.container.take_hooks();
+        let operations = self.container.take_operations();
         for hook in &hooks {
             hook.start().await?;
         }
         Ok(Application {
             router,
             hooks,
+            operations,
             configure_server: Box::new(|server| server),
         })
     }

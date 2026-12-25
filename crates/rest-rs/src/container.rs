@@ -19,6 +19,7 @@ pub struct Container {
     resolving: Vec<((TypeId, TypeId), &'static str)>,
     modules: HashSet<TypeId>,
     hooks: Vec<LifecycleHook>,
+    operations: Vec<crate::openapi::Operation>,
 }
 
 impl Container {
@@ -60,6 +61,16 @@ impl Container {
                 Box::pin(async move { provider.on_shutdown().await })
             }),
         });
+    }
+
+    /// Record a route for the OpenAPI document. Called by `#[controller]`.
+    #[doc(hidden)]
+    pub fn add_operation(&mut self, operation: crate::openapi::Operation) {
+        self.operations.push(operation);
+    }
+
+    pub(crate) fn take_operations(&mut self) -> Vec<crate::openapi::Operation> {
+        std::mem::take(&mut self.operations)
     }
 
     pub(crate) fn take_hooks(&mut self) -> Vec<LifecycleHook> {

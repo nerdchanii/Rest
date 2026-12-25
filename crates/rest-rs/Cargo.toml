@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
 
 [dependencies]
 async-trait.workspace = true
@@ -28,6 +32,8 @@ auth = ["dep:base64", "dep:getrandom", "dep:hmac", "dep:sha2"]
 sqlx = ["dep:sqlx"]
 # WebSocket support: `rest_rs::ws`
 ws = ["rest-rs-http/ws"]
+# Use tower layers as middleware: `rest_rs::tower`
+tower = ["rest-rs-http/tower"]
 # HTTPS support: `rest_rs::tls`
 tls = ["rest-rs-http/tls"]
 

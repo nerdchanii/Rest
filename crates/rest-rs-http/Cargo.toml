@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
 
 [dependencies]
 bytes.workspace = true
@@ -26,15 +30,25 @@ tracing.workspace = true
 rustls = { workspace = true, optional = true }
 tokio-rustls = { workspace = true, optional = true }
 tokio-tungstenite = { workspace = true, optional = true }
+sync_wrapper = { workspace = true, optional = true }
+tower-layer = { workspace = true, optional = true }
+tower-service = { workspace = true, optional = true }
+http-body = { workspace = true, optional = true }
 
 [features]
 # WebSocket support: `rest_rs_http::ws`
 ws = ["dep:tokio-tungstenite"]
+# Use tower layers as middleware: `rest_rs_http::tower`
+tower = ["dep:tower-layer", "dep:tower-service", "dep:http-body", "dep:sync_wrapper"]
 # HTTPS support: `rest_rs_http::tls`
 tls = ["dep:rustls", "dep:tokio-rustls"]
 
 [package.metadata.docs.rs]
 all-features = true
+
+[[test]]
+name = "tower"
+required-features = ["tower"]
 
 [[test]]
 name = "ws"
@@ -46,6 +60,8 @@ required-features = ["tls"]
 
 [dev-dependencies]
 rcgen = "0.13"
+tower = { version = "0.5", features = ["limit", "timeout", "util"] }
+tower-http = { version = "0.6", features = ["set-header", "compression-gzip"] }
 rustls.workspace = true
 tokio-rustls.workspace = true
 tokio-tungstenite = { workspace = true, features = ["connect"] }

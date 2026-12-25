@@ -20,6 +20,8 @@ const SOURCES: [&str; 8] = [
 ];
 
 struct Args {
+    /// The controller's type name, used to group its routes.
+    tag: String,
     prefix: LitStr,
     guards: Vec<Type>,
     interceptors: Vec<Type>,
@@ -54,6 +56,7 @@ impl Parse for Args {
             }
         }
         Ok(Self {
+            tag: String::new(),
             prefix,
             guards,
             interceptors,
@@ -80,8 +83,13 @@ enum Source {
 }
 
 pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
-    let args: Args = syn::parse2(attr)?;
+    let mut args: Args = syn::parse2(attr)?;
     let mut item: ItemImpl = syn::parse2(item)?;
+    if let Type::Path(path) = &*item.self_ty {
+        if let Some(segment) = path.path.segments.last() {
+            args.tag = segment.ident.to_string();
+        }
+    }
     if item.trait_.is_some() || !item.generics.params.is_empty() {
         return Err(Error::new(
             item.span(),
@@ -184,6 +192,19 @@ fn expand_route(
     let path = join_paths(&args.prefix.value(), &path_lit.value());
     let path_params = path_params(&path);
 
+    // What the OpenAPI document says about this route.
+    let docs = crate::schema::docs(&function.attrs).unwrap_or_default();
+    let mut doc_parameters = Vec::new();
+    let mut doc_query = quote!(::std::option::Option::None);
+    let mut doc_body = quote!(::std::option::Option::None);
+    let probe = |ty: &Type| {
+        quote! {{
+            #[allow(unused_imports)]
+            use ::rest_rs::openapi::__private::NoSchema as _;
+            ::rest_rs::openapi::__private::Probe::<#ty>::new().schema()
+        }}
+    };
+
     let mut extract = Vec::new();
     let mut call_args = Vec::new();
     let mut bound_params = Vec::new();
@@ -208,12 +229,17 @@ fn expand_route(
                     ));
                 }
                 extract.push(quote!(let #var: #ty = __req.param(#name)?;));
+                let schema = probe(ty);
+                doc_parameters.push(quote! {
+                    ::rest_rs::openapi::Parameter { name: #name, location: "path", required: true, schema: #schema }
+                });
                 bound_params.push(name);
                 call_args.push(quote!(#var));
             }
             Source::Query { validate: enabled } => {
                 let check = validate(enabled);
                 extract.push(quote!(let #var: #ty = __req.query()?; #check));
+                doc_query = probe(ty);
                 call_args.push(quote!(#var));
             }
             source @ (Source::Header(_) | Source::Cookie(_)) => {
@@ -232,6 +258,11 @@ fn expand_route(
                         quote!(__req.header(#name).map(::std::string::ToString::to_string)),
                     )
                 };
+                let schema = probe(ty);
+                let required = !is_option(ty);
+                doc_parameters.push(quote! {
+                    ::rest_rs::openapi::Parameter { name: #name, location: #kind, required: #required, schema: #schema }
+                });
                 let missing = format!("missing {kind} `{name}`");
                 let invalid = format!("invalid {kind} `{name}`");
                 if is_option(ty) {
@@ -279,6 +310,7 @@ fn expand_route(
                 has_body = true;
                 let check = validate(enabled);
                 extract.push(quote!(let #var: #ty = __req.json().await?; #check));
+                doc_body = probe(ty);
                 call_args.push(quote!(#var));
             }
             Source::Request => {
@@ -302,6 +334,18 @@ fn expand_route(
             ));
         }
     }
+
+    let doc_response = match &function.sig.output {
+        syn::ReturnType::Type(_, ty) => match find_json(ty) {
+            Some(inner) => probe(inner),
+            None => quote!(::std::option::Option::None),
+        },
+        syn::ReturnType::Default => quote!(::std::option::Option::None),
+    };
+    let operation_id = function.sig.ident.to_string();
+    let method_name = method;
+    let guarded = !guards.is_empty();
+    let tag = &args.tag;
 
     let name = &function.sig.ident;
     let method = format_ident!("{method}");
@@ -344,6 +388,18 @@ fn expand_route(
     Ok(Some(quote! {
         {
             let __this = __this.clone();
+            __container.add_operation(::rest_rs::openapi::Operation {
+                method: #method_name,
+                path: #path,
+                id: #operation_id,
+                tag: #tag,
+                docs: #docs,
+                parameters: ::std::vec![#(#doc_parameters),*],
+                query: #doc_query,
+                body: #doc_body,
+                response: #doc_response,
+                guarded: #guarded,
+            });
             #(let #guard_vars = <__M as ::rest_rs::Has<#guards>>::resolve(__container).await?;)*
             #(let #interceptor_vars = <__M as ::rest_rs::Has<#interceptors>>::resolve(__container).await?;)*
             __router.add(::rest_rs::Method::#method, #path, move |mut __req: ::rest_rs::Request| {
@@ -460,6 +516,30 @@ fn wants_validation(attr: &Attribute) -> Result<bool> {
                 ))
             }
         }
+    }
+}
+
+/// The `T` of the first `Json<T>` inside a return type such as
+/// `Result<Json<T>>` or `(StatusCode, Json<T>)`.
+fn find_json(ty: &Type) -> Option<&Type> {
+    match ty {
+        Type::Path(path) => {
+            let segment = path.path.segments.last()?;
+            let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments else {
+                return None;
+            };
+            let mut inner = arguments.args.iter().filter_map(|argument| match argument {
+                syn::GenericArgument::Type(ty) => Some(ty),
+                _ => None,
+            });
+            if segment.ident == "Json" {
+                inner.next()
+            } else {
+                inner.find_map(find_json)
+            }
+        }
+        Type::Tuple(tuple) => tuple.elems.iter().find_map(find_json),
+        _ => None,
     }
 }
 

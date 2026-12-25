@@ -81,7 +81,7 @@ cargo test --workspace
 
 ## 문서
 
-- **[가이드](docs/README.md)**: 시작하기, 아키텍처, DI, 컨트롤러, AOP, 검증, 에러, 설정, 테스트, 코어, 스트리밍, 동시성, 쿠키·파일·보안
+- **[가이드](docs/README.md)**: 시작하기, 아키텍처, DI, 컨트롤러, AOP, 검증, 에러, 설정, 테스트, 코어, 스트리밍, 동시성, 쿠키·파일·보안, 업로드, 운영, WebSocket·HTTPS, 인증, 데이터베이스, OpenAPI
 - **[AGENTS.md](AGENTS.md)**: 에이전트(와 사람)가 코드를 쓸 때 지킬 규칙
 
 ## 기능
@@ -98,7 +98,15 @@ cargo test --workspace
 | 미들웨어 | 로거, 요청 ID, 타임아웃, CORS, gzip 압축, 동시 요청 제한, 요청 수 제한, 보안 헤더 |
 | 웹 기본 | 쿠키, Bearer 토큰, 리다이렉트, 정적 파일, 404 fallback |
 | 스트리밍 | 청크 응답, SSE, 클라이언트 끊김 감지 |
-| 서버 | `SIGTERM` 정상 종료, 헤더 타임아웃, 본문 크기 한도, 최대 연결 수, panic 격리 |
+| 서버 | `SIGTERM` 정상 종료, 헤더 타임아웃, 본문 크기 한도, 최대 연결 수, panic 격리, HTTPS |
+| 업로드 | multipart 파일 업로드, 요청 본문 스트리밍 |
+| 정적 파일 | 스트리밍 전송, `etag` 캐시 검증, 범위 요청 |
+| 실시간 | SSE, WebSocket |
+| 운영 | 헬스 체크, Prometheus 메트릭, 예약 작업 |
+| 인증 | JWT, 세션, 요청별 값 주입(`#[from]`, `#[extract]`) |
+| 데이터 | sqlx 연결 풀, `#[transactional]` 트랜잭션 |
+| API 문서 | 컨트롤러에서 OpenAPI 3.1 자동 생성 |
+| 호환 | tower 레이어를 미들웨어로 사용 |
 
 ## 설계 결정
 
@@ -175,14 +183,28 @@ error[E0277]: `Db` is not available in module `UserModule`
 | 로깅 | `tracing` | 구조화 로그 |
 | 매크로 | `syn`, `quote` | 표준 |
 
+## 선택 기능 (feature)
+
+기본 설치에는 들어가지 않습니다. 필요한 것만 켭니다.
+
+```toml
+rest-rs = { version = "0.1", features = ["auth", "sqlx", "ws"] }
+```
+
+| feature | 내용 | 문서 |
+|---|---|---|
+| `auth` | JWT(HS256), 서버 측 세션 | [인증](docs/17-auth.md) |
+| `sqlx` | DB 연결 풀 주입, `#[transactional]` | [데이터베이스](docs/18-database.md) |
+| `ws` | WebSocket | [WebSocket과 HTTPS](docs/16-websocket-tls.md) |
+| `tls` | HTTPS 직접 처리 | [WebSocket과 HTTPS](docs/16-websocket-tls.md) |
+| `tower` | tower 레이어를 미들웨어로 사용 | [OpenAPI와 tower](docs/19-openapi-tower.md) |
+
 ## 아직 없는 것
 
-- WebSocket, 요청 본문 스트리밍, 파일 업로드(multipart)
-- 정적 파일의 캐시 검증(`etag`)과 범위 요청
-- 예약 작업(스케줄러), 헬스 체크 엔드포인트, 메트릭
-- JWT·세션 저장소 같은 인증 구현 (토큰 추출과 쿠키만 제공)
-- DB 연동과 트랜잭션
-- 요청 범위(request-scoped) provider
-- OpenAPI 생성, TLS
-- `tower` 미들웨어 어댑터
+- 요청마다 새 인스턴스가 만들어지는 provider (요청별 값은 `#[from]`, `#[extract]`로 받습니다)
+- 비대칭 키 JWT(`RS256`)와 JWKS, Redis 세션 저장소 구현체
+- cron 표현식 스케줄, 여러 인스턴스 간 작업·요청 수 제한 조정
+- 직접 정의하는 메트릭, 분산 추적 연동
+- 인증서 자동 갱신, mTLS
+- OpenAPI의 상태 코드별 응답, Swagger UI 화면
 - crates.io 게시

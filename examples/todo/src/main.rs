@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use rest_rs::middleware::{compression, concurrency_limit, logger, request_id, timeout};
+use rest_rs::openapi::Info;
 use rest_rs::{env, Application, Result};
 use todo::AppModule;
 
@@ -16,6 +17,10 @@ async fn main() -> Result<()> {
         .middleware(concurrency_limit(512))
         .middleware(timeout(Duration::from_secs(30)))
         .middleware(compression)
+        .openapi(
+            "/openapi.json",
+            Info::new("Todo API", "0.1.0").bearer_auth(),
+        )
         .server(|server| server.max_connections(10_000))
         .listen(("127.0.0.1", port))
         .await

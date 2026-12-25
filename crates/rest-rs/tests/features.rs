@@ -920,3 +920,228 @@ async fn handlers_take_values_built_per_request() {
         .await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST);
 }
+
+// ------------------------------------------------------------------ openapi
+
+#[allow(dead_code)]
+mod api_docs {
+    use super::*;
+    use rest_rs::openapi::Info;
+    use serde::{Deserialize, Serialize};
+    use serde_json::json;
+
+    #[derive(Serialize, Deserialize, Schema)]
+    #[serde(rename_all = "snake_case")]
+    pub enum Priority {
+        Low,
+        VeryHigh,
+    }
+
+    /// A book in the catalogue.
+    #[derive(Serialize, Deserialize, Schema)]
+    #[serde(rename_all = "camelCase")]
+    pub struct Book {
+        pub id: u64,
+        /// The title as printed on the cover.
+        pub title: String,
+        pub page_count: Option<u32>,
+        pub tags: Vec<String>,
+        pub priority: Priority,
+        #[serde(skip)]
+        pub internal_note: String,
+        #[serde(default)]
+        pub in_stock: bool,
+    }
+
+    #[derive(Deserialize, Schema)]
+    pub struct Search {
+        pub q: String,
+        pub limit: Option<u32>,
+    }
+
+    /// A body type without a schema: the route is still documented.
+    #[derive(Deserialize)]
+    pub struct Untyped {
+        #[allow(dead_code)]
+        pub anything: String,
+    }
+
+    pub struct Bouncer;
+
+    #[injectable]
+    impl Bouncer {
+        fn new() -> Self {
+            Self
+        }
+    }
+
+    impl Guard for Bouncer {
+        async fn check(&self, _req: &mut Request) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[injectable]
+    pub struct BookController;
+
+    #[controller("/books")]
+    impl BookController {
+        /// Search the catalogue.
+        ///
+        /// Matches titles and tags.
+        #[get]
+        async fn search(&self, #[query] _search: Search) -> Json<Vec<Book>> {
+            Json(Vec::new())
+        }
+
+        /// Fetch one book.
+        #[get("/{id}")]
+        async fn find(
+            &self,
+            #[param] id: u64,
+            #[header("x-trace")] _trace: Option<String>,
+        ) -> Result<Json<Book>> {
+            Err(Error::not_found(format!("no book {id}")))
+        }
+
+        #[post]
+        #[guard(Bouncer)]
+        async fn create(&self, #[body] book: Book) -> (StatusCode, Json<Book>) {
+            (StatusCode::CREATED, Json(book))
+        }
+
+        #[put("/{id}/raw")]
+        async fn raw(&self, #[param("id")] _id: String, #[body] _body: Untyped) -> StatusCode {
+            StatusCode::NO_CONTENT
+        }
+
+        #[get("/files/{*path}")]
+        async fn file(&self, #[param] path: String) -> String {
+            path
+        }
+    }
+
+    #[module(providers(Bouncer), controllers(BookController))]
+    pub struct BookModule;
+
+    #[tokio::test]
+    async fn the_document_describes_every_route() {
+        let app = Application::create::<BookModule>().await.unwrap();
+        let info = Info::new("Books", "1.2.3")
+            .description("The catalogue API")
+            .bearer_auth();
+        let document = app.openapi_document(&info);
+
+        assert_eq!(document["openapi"], "3.1.0");
+        assert_eq!(
+            document["info"],
+            json!({ "title": "Books", "version": "1.2.3", "description": "The catalogue API" })
+        );
+        let paths: Vec<&String> = document["paths"].as_object().unwrap().keys().collect();
+        assert_eq!(
+            paths,
+            [
+                "/books",
+                "/books/files/{path}",
+                "/books/{id}",
+                "/books/{id}/raw"
+            ]
+        );
+
+        let book = json!({
+            "type": "object",
+            "description": "A book in the catalogue.",
+            "properties": {
+                "id": { "type": "integer", "minimum": 0 },
+                "title": { "type": "string", "description": "The title as printed on the cover." },
+                "pageCount": { "type": "integer", "minimum": 0 },
+                "tags": { "type": "array", "items": { "type": "string" } },
+                "priority": { "type": "string", "enum": ["low", "very_high"] },
+                "inStock": { "type": "boolean" }
+            },
+            "required": ["id", "title", "tags", "priority"]
+        });
+
+        let search = &document["paths"]["/books"]["get"];
+        assert_eq!(search["operationId"], "BookController_search");
+        assert_eq!(search["tags"], json!(["BookController"]));
+        assert_eq!(search["summary"], "Search the catalogue.");
+        assert_eq!(search["description"], "Matches titles and tags.");
+        assert_eq!(
+            search["parameters"],
+            json!([
+                { "name": "limit", "in": "query", "required": false, "schema": { "type": "integer", "minimum": 0 } },
+                { "name": "q", "in": "query", "required": true, "schema": { "type": "string" } }
+            ])
+        );
+        assert_eq!(
+            search["responses"]["200"]["content"]["application/json"]["schema"],
+            json!({ "type": "array", "items": book })
+        );
+        assert!(
+            search.get("security").is_none(),
+            "unguarded routes need no token"
+        );
+
+        let find = &document["paths"]["/books/{id}"]["get"];
+        assert_eq!(
+            find["parameters"],
+            json!([
+                { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "minimum": 0 } },
+                { "name": "x-trace", "in": "header", "required": false, "schema": { "type": "string" } }
+            ])
+        );
+        assert_eq!(
+            find["responses"]["200"]["content"]["application/json"]["schema"],
+            book
+        );
+        assert_eq!(
+            find["responses"]["default"]["content"]["application/json"]["schema"],
+            json!({ "$ref": "#/components/schemas/Error" })
+        );
+
+        let create = &document["paths"]["/books"]["post"];
+        assert_eq!(
+            create["requestBody"]["content"]["application/json"]["schema"],
+            book
+        );
+        assert_eq!(create["security"], json!([{ "bearerAuth": [] }]));
+        assert_eq!(
+            document["components"]["securitySchemes"]["bearerAuth"]["scheme"],
+            "bearer"
+        );
+
+        // No schema for the body type: documented without one, not a compile error.
+        let raw = &document["paths"]["/books/{id}/raw"]["put"];
+        assert!(raw.get("requestBody").is_none());
+        assert_eq!(raw["responses"]["200"], json!({ "description": "Success" }));
+
+        assert_eq!(
+            document["paths"]["/books/files/{path}"]["get"]["parameters"][0]["name"],
+            "path"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_document_is_served_as_json() {
+        let app = Application::create::<BookModule>()
+            .await
+            .unwrap()
+            .openapi("/openapi.json", Info::new("Books", "1.0.0"))
+            .build()
+            .unwrap();
+        let res = app.handle(Request::get("/openapi.json")).await;
+        assert_eq!(res.headers["content-type"], "application/json");
+        let document: serde_json::Value = res.body_json().unwrap();
+        assert_eq!(document["info"]["title"], "Books");
+        assert!(document["components"].get("securitySchemes").is_none());
+        assert!(document["paths"]["/books"]["post"]
+            .get("security")
+            .is_none());
+        // The routes themselves still work.
+        assert_eq!(
+            app.handle(Request::get("/books?q=rust")).await.body_text(),
+            "[]"
+        );
+    }
+}

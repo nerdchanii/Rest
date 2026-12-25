@@ -58,6 +58,7 @@ mod container;
 #[cfg(feature = "sqlx")]
 pub mod db;
 pub mod env;
+pub mod openapi;
 pub mod schedule;
 pub mod validation;
 
@@ -71,9 +72,12 @@ pub use aspect::{Aspect, JoinPoint, Traced};
 /// Put it on the trait and on each `impl` of it.
 pub use async_trait::async_trait;
 pub use container::Container;
+pub use openapi::Schema;
 pub use rest_rs_http as http;
 #[cfg(feature = "tls")]
 pub use rest_rs_http::tls;
+#[cfg(feature = "tower")]
+pub use rest_rs_http::tower;
 #[cfg(feature = "ws")]
 pub use rest_rs_http::ws;
 pub use rest_rs_http::{
@@ -85,7 +89,7 @@ pub use rest_rs_http::{
 };
 #[cfg(feature = "sqlx")]
 pub use rest_rs_macros::transactional;
-pub use rest_rs_macros::{around, controller, injectable, module, retry, Validate};
+pub use rest_rs_macros::{around, controller, injectable, module, retry, Schema, Validate};
 pub use validation::{Validate, ValidationErrors};
 
 /// A boxed future used while the application is being assembled at startup.
@@ -96,7 +100,7 @@ pub mod prelude {
     pub use crate::{
         around, async_trait, controller, injectable, module, retry, Application, Aspect, Error,
         FromRequest, Guard, Interceptor, IntoResponse, JoinPoint, Json, Lifecycle, Next, Provide,
-        Request, Response, Result, StatusCode, Validate,
+        Request, Response, Result, Schema, StatusCode, Validate,
     };
 }
 
@@ -330,6 +334,8 @@ pub trait Lifecycle: Send + Sync + 'static {
 /// Support code for the macros. Not part of the public API.
 #[doc(hidden)]
 pub mod __private {
+    pub use serde_json;
+
     use super::*;
 
     pub use crate::aspect::never_failed;
