@@ -1,5 +1,7 @@
 //! Procedural macros for `rest_rs`. Use them through the `rest_rs` crate.
 
+#![forbid(unsafe_code)]
+
 mod aspect;
 mod controller;
 mod injectable;

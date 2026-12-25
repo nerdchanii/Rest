@@ -124,6 +124,24 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
     }
     let name = &item.ident;
 
+    // The same type listed twice would otherwise surface as a confusing
+    // "conflicting implementations" error from generated code.
+    let mut seen = std::collections::HashSet::new();
+    let supplied = args
+        .providers
+        .iter()
+        .chain(&args.controllers)
+        .chain(args.binds.iter().map(|bind| &bind.interface))
+        .chain(args.imports.iter().flat_map(|import| &import.types));
+    for ty in supplied {
+        if !seen.insert(ty.to_token_stream().to_string()) {
+            return Err(Error::new(
+                ty.span(),
+                "this type is supplied more than once in this module; list it in only one of `providers`, `binds`, `controllers` or `imports`",
+            ));
+        }
+    }
+
     for bind in &args.binds {
         let implementation = bind.implementation.to_token_stream().to_string();
         if args

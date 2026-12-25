@@ -124,6 +124,16 @@ impl Request {
                 Ok(bytes)
             }
             Body::Incoming(incoming) => {
+                // Refuse oversized bodies up front when the client declares the size.
+                let declared = self
+                    .header("content-length")
+                    .and_then(|v| v.parse::<u64>().ok());
+                if declared.is_some_and(|length| length > self.body_limit as u64) {
+                    return Err(Error::new(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "request body too large",
+                    ));
+                }
                 let collected = Limited::new(incoming, self.body_limit).collect().await;
                 let bytes = match collected {
                     Ok(body) => body.to_bytes(),

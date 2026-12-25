@@ -167,3 +167,9 @@ async fn cors_allows_listed_origins_only() {
         .unwrap()
         .contains("POST"));
 }
+
+#[test]
+#[should_panic(expected = "cannot be combined")]
+fn cors_refuses_any_origin_with_credentials() {
+    let _ = cors(Cors::new().allow_any_origin().allow_credentials());
+}

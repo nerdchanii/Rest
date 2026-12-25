@@ -21,6 +21,8 @@
 //! }
 //! ```
 
+#![forbid(unsafe_code)]
+
 mod error;
 pub mod middleware;
 mod request;
@@ -32,7 +34,7 @@ pub use error::{Error, Result};
 pub use request::Request;
 pub use response::{IntoResponse, Json, Response};
 pub use router::{App, Next, Router};
-pub use server::{serve, serve_with_shutdown};
+pub use server::{serve, serve_with_shutdown, Server};
 
 pub use bytes::Bytes;
 pub use http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};

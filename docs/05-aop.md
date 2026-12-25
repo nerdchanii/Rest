@@ -65,6 +65,7 @@ Application::create::<AppModule>()
 | `cors(Cors)` | preflight 응답과 CORS 헤더. 기본은 모든 출처 차단 |
 
 - `request_id`를 `logger`보다 먼저 추가해야 로그에 ID가 찍힙니다.
+- `Cors`에서 `allow_any_origin`과 `allow_credentials`를 함께 쓰면 부팅 때 panic합니다. 임의의 사이트가 사용자 쿠키로 요청할 수 있게 되기 때문입니다.
 
 ## 가드
 

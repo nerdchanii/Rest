@@ -48,6 +48,8 @@
 //!
 //! The guide lives in the repository's `docs/` folder.
 
+#![forbid(unsafe_code)]
+
 mod application;
 mod aspect;
 mod container;
@@ -67,7 +69,7 @@ pub use container::Container;
 pub use rest_rs_http as http;
 pub use rest_rs_http::{
     middleware, App, Error, IntoResponse, Json, Method, Next, Request, Response, Result, Router,
-    StatusCode,
+    Server, StatusCode,
 };
 pub use rest_rs_macros::{around, controller, injectable, module, Validate};
 pub use validation::{Validate, ValidationErrors};

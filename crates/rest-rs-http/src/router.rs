@@ -295,7 +295,14 @@ impl App {
     pub async fn handle(&self, req: Request) -> Response {
         match AssertUnwindSafe((self.handler)(req)).catch_unwind().await {
             Ok(response) => response,
-            Err(_) => Error::internal("handler panicked").into_response(),
+            Err(panic) => {
+                let message = panic
+                    .downcast_ref::<&str>()
+                    .map(|message| message.to_string())
+                    .or_else(|| panic.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "unknown panic".to_owned());
+                Error::internal(format!("handler panicked: {message}")).into_response()
+            }
         }
     }
 }

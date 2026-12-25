@@ -66,11 +66,29 @@ async fn main() -> Result<()> {
 
 | 함수 | 내용 |
 |---|---|
-| `serve(addr, app)` | Ctrl-C까지 실행. 종료 시 진행 중인 요청을 마침 |
-| `serve_with_shutdown(listener, app, future)` | 종료 시점을 직접 지정 |
+| `serve(addr, app)` | 기본 설정으로 실행 |
+| `Server::new(app)...listen(addr)` | 설정을 바꿔서 실행 |
+| `Server::new(app)...serve(listener, future)` | 리스너와 종료 시점을 직접 지정 |
 
+```rust
+Server::new(app)
+    .header_read_timeout(Duration::from_secs(5))
+    .shutdown_grace(Duration::from_secs(20))
+    .listen("0.0.0.0:3000")
+    .await
+```
+
+| 설정 | 기본값 | 의미 |
+|---|---|---|
+| `header_read_timeout` | 10초 | 요청 헤더를 이 시간 안에 다 보내지 않으면 연결을 끊음 |
+| `shutdown_grace` | 30초 | 종료 요청 후 진행 중인 요청을 기다리는 최대 시간 |
+
+- Ctrl-C와 `SIGTERM`(컨테이너 플랫폼이 보내는 신호) 모두에서 정상 종료합니다.
+- 종료 시 새 연결은 받지 않고, 진행 중인 요청은 끝까지 처리합니다.
 - HTTP/1.1과 HTTP/2를 지원합니다.
+- 본문 크기 한도는 `content-length`가 있으면 읽기 전에, 없으면(chunked) 읽는 도중에 적용됩니다.
 - TLS는 내장하지 않았습니다. 앞단의 프록시(로드밸런서, nginx 등)에서 처리합니다.
+- 요청 처리 시간 제한은 `middleware::timeout`으로 겁니다.
 
 ## 프레임워크에서 코어 쓰기
 
@@ -82,4 +100,11 @@ Application::create::<AppModule>()
     .configure(|router| router.body_limit(10 * 1024 * 1024).get("/health", health))
     .listen("0.0.0.0:3000")
     .await
+```
+
+서버 설정을 바꾸려면 `build()`로 `App`을 꺼내 `Server`에 넘깁니다.
+
+```rust
+let app = Application::create::<AppModule>().await?.build()?;
+Server::new(app).shutdown_grace(Duration::from_secs(60)).listen("0.0.0.0:3000").await
 ```

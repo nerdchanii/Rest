@@ -121,7 +121,8 @@ impl Cors {
         self
     }
 
-    /// Allow every origin. Do not combine with [`Cors::allow_credentials`].
+    /// Allow every origin. Cannot be combined with [`Cors::allow_credentials`]:
+    /// that would let any website act with the user's cookies.
     pub fn allow_any_origin(mut self) -> Self {
         self.any_origin = true;
         self
@@ -157,10 +158,10 @@ impl Cors {
 
     /// The `access-control-allow-origin` value for a request origin, if allowed.
     fn allowed_origin(&self, origin: &str) -> Option<HeaderValue> {
-        if self.any_origin && !self.credentials {
+        if self.any_origin {
             return Some(HeaderValue::from_static("*"));
         }
-        if self.any_origin || self.origins.iter().any(|allowed| allowed == origin) {
+        if self.origins.iter().any(|allowed| allowed == origin) {
             return HeaderValue::from_str(origin).ok();
         }
         None
@@ -168,9 +169,17 @@ impl Cors {
 }
 
 /// Handle CORS: answer preflight requests and add the response headers.
+///
+/// # Panics
+///
+/// At startup, if `config` allows any origin together with credentials.
 pub fn cors(
     config: Cors,
 ) -> impl Fn(Request, Next) -> BoxFuture<'static, Response> + Send + Sync + 'static {
+    assert!(
+        !(config.any_origin && config.credentials),
+        "Cors: `allow_any_origin` cannot be combined with `allow_credentials`; list the allowed origins instead"
+    );
     let config = Arc::new(config);
     move |req, next| {
         let config = config.clone();
