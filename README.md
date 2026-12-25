@@ -154,12 +154,13 @@ error[E0277]: `Db` is not available in module `UserModule`
 
 | 시나리오 | axum 0.8 | `rest-rs-http` | `rest-rs` |
 |---|---|---|---|
-| 평문 응답 | 117k req/s | 124k req/s | 126k req/s |
-| 경로 파라미터 + JSON 응답 | 110k req/s | 123k req/s | 120k req/s |
-| JSON 본문 파싱 + JSON 응답 | 104k req/s | 134k req/s | 133k req/s |
+| 평문 응답 | 94k req/s | 105k req/s | 111k req/s |
+| 경로 파라미터 + JSON 응답 | 94k req/s | 99k req/s | 92k req/s |
+| JSON 본문 파싱 + JSON 응답 | 86k req/s | 103k req/s | 92k req/s |
 
 - 공유 VM(4 vCPU)에서 부하 도구와 같은 머신으로 잰 값이라 회차 간 편차가 ±15% 정도 있습니다. "axum과 같은 급"으로만 읽어 주세요.
-- DI와 컨트롤러 계층(`rest-rs`)은 코어(`rest-rs-http`) 대비 측정 가능한 비용이 없습니다.
+- 절대값은 측정한 날의 머신 상태에 따라 달라집니다. 같은 날 잰 서버끼리만 비교해 주세요.
+- DI와 컨트롤러 계층(`rest-rs`)과 코어(`rest-rs-http`)의 차이는 편차 범위 안입니다.
 - 다시 재려면 `benchmarks/run.sh`를 실행합니다.
 
 ### 기술 스택
