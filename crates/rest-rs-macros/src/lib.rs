@@ -1,8 +1,10 @@
 //! Procedural macros for `rest_rs`. Use them through the `rest_rs` crate.
 
+mod aspect;
 mod controller;
 mod injectable;
 mod module;
+mod validate;
 
 use proc_macro::TokenStream;
 use syn::{GenericArgument, PathArguments, Type};
@@ -35,18 +37,20 @@ pub fn injectable(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// Turn an `impl` block into a set of routes.
 ///
 /// ```ignore
-/// #[controller("/todos", guard(AuthGuard))]
+/// #[controller("/todos", guard(AuthGuard), intercept(AuditInterceptor))]
 /// impl TodoController {
 ///     #[get("/{id}")]
 ///     async fn find(&self, #[param] id: u64) -> Result<Json<Todo>> { /* ... */ }
 ///
 ///     #[post]
-///     async fn create(&self, #[body] input: CreateTodo) -> Result<(StatusCode, Json<Todo>)> { /* ... */ }
+///     async fn create(&self, #[body(validate)] input: CreateTodo) -> Result<(StatusCode, Json<Todo>)> { /* ... */ }
 /// }
 /// ```
 ///
 /// Route attributes: `#[get]`, `#[post]`, `#[put]`, `#[patch]`, `#[delete]`,
-/// each with an optional path. `#[guard(A, B)]` adds guards to one route.
+/// each with an optional path. `#[guard(A, B)]` and `#[intercept(A, B)]` add
+/// guards and interceptors to one route; the same options on `#[controller]`
+/// apply to every route.
 ///
 /// Every handler argument states where it comes from:
 ///
@@ -55,8 +59,12 @@ pub fn injectable(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// | `#[param] id: T` | path segment `{id}` (`T: FromStr`) |
 /// | `#[query] q: T` | query string (`T: Deserialize`) |
 /// | `#[body] input: T` | JSON body (`T: Deserialize`) |
+/// | `#[header("x-name")] v: T` | request header (`T: FromStr`, or `Option<T>`) |
 /// | `#[ext] user: T` | request data inserted by a guard or middleware |
 /// | `req: Request` | the raw request |
+///
+/// `#[body(validate)]` and `#[query(validate)]` also run `Validate::validate`
+/// and answer `422` when it fails.
 ///
 /// Path parameters are checked at compile time against the route path.
 #[proc_macro_attribute]
@@ -70,6 +78,7 @@ pub fn controller(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// #[module(
 ///     imports(AuthModule::{AuthGuard}, HealthModule),
 ///     providers(TodoService),
+///     binds(dyn TodoRepository => InMemoryTodoRepository),
 ///     controllers(TodoController),
 ///     exports(TodoService),
 /// )]
@@ -77,6 +86,7 @@ pub fn controller(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// ```
 ///
 /// * `providers` — injectables owned by this module (one instance each)
+/// * `binds` — `dyn Trait => Implementation`: inject `Arc<dyn Trait>`, get the implementation
 /// * `controllers` — controllers whose routes this module registers
 /// * `imports` — `Other::{A, B}` makes the exported providers `A` and `B` of
 ///   `Other` usable here; a bare `Other` only includes its routes
@@ -84,6 +94,33 @@ pub fn controller(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn module(attr: TokenStream, item: TokenStream) -> TokenStream {
     expand(module::expand(attr.into(), item.into()))
+}
+
+/// Wrap an `async` method in one or more aspects (AOP).
+///
+/// ```ignore
+/// impl TodoService {
+///     #[around(Traced)]
+///     pub async fn create(&self, input: CreateTodo) -> Result<Todo> { /* ... */ }
+///
+///     // An aspect with dependencies is an injected field.
+///     #[around(self.audit, Traced)]
+///     pub async fn remove(&self, id: u64) -> Result<()> { /* ... */ }
+/// }
+/// ```
+///
+/// Each argument is an expression of a type that implements `Aspect`.
+/// The first one listed is the outermost.
+#[proc_macro_attribute]
+pub fn around(attr: TokenStream, item: TokenStream) -> TokenStream {
+    expand(aspect::expand(attr.into(), item.into()))
+}
+
+/// Derive `Validate` from `#[validate(...)]` rules on the fields.
+/// See `rest_rs::validation` for the list of rules.
+#[proc_macro_derive(Validate, attributes(validate))]
+pub fn derive_validate(input: TokenStream) -> TokenStream {
+    expand(validate::expand(input.into()))
 }
 
 fn expand(result: syn::Result<proc_macro2::TokenStream>) -> TokenStream {

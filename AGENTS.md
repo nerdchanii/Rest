@@ -1,0 +1,73 @@
+# Rest.rs로 코드를 작성하는 에이전트를 위한 규칙
+
+사람에게도 같은 규칙입니다. 자세한 설명은 `docs/`에 있습니다.
+
+## 명령
+
+```bash
+cargo build --workspace --all-targets
+```
+
+```bash
+cargo test --workspace
+```
+
+```bash
+cargo clippy --workspace --all-targets
+```
+
+```bash
+cargo fmt --all
+```
+
+## 새 기능을 추가하는 순서
+
+1. `src/<기능>/` 폴더를 만든다: `mod.rs`, `controller.rs`, `service.rs`, `repository.rs`, `dto.rs`
+2. `dto.rs`: 요청/응답 타입. 입력 타입에는 `#[derive(Deserialize, Validate)]`와 규칙.
+3. `repository.rs`: `#[async_trait] pub trait XRepository: Send + Sync` 와 구현.
+4. `service.rs`: `#[injectable] struct XService { repo: Arc<dyn XRepository> }` 와 비즈니스 규칙.
+5. `controller.rs`: `#[injectable] struct XController { service: Arc<XService> }` 와 `#[controller("/x")] impl`.
+6. `mod.rs`: `#[module(providers(XService), binds(dyn XRepository => Impl), controllers(XController))]`
+7. 루트 모듈의 `imports(...)`에 새 모듈을 추가한다.
+8. `tests/`에 API 테스트를 추가한다.
+
+## 반드시 지킬 것
+
+- provider의 의존성은 항상 `Arc<T>` 필드다.
+- 상태가 있는 provider는 `#[injectable] impl X { fn new(..) -> Self }` 형태로 만든다.
+- 핸들러 인자마다 출처를 적는다: `#[param]`, `#[query]`, `#[body]`, `#[header("..")]`, `#[ext]`, 또는 `req: Request`.
+- 외부 입력을 받는 `#[body]`와 `#[query]`에는 `(validate)`를 붙인다.
+- 컨트롤러에 비즈니스 규칙을 두지 않는다. 서비스에 둔다.
+- 서비스는 리포지토리 트레이트에 의존한다. 구체 타입에 의존하지 않는다.
+- 실패는 `Result`로 반환한다. 요청 경로에서 `unwrap`, `expect`, `panic!`을 쓰지 않는다.
+- 클라이언트에 보일 에러는 `Error::not_found(..)` 등으로 만든다. 그 외에는 `?`만 쓴다.
+- 환경 변수는 설정 provider 안에서 `rest_rs::env`로만 읽는다.
+- 로그인 사용자 같은 요청별 값은 provider에 저장하지 않는다. `req.insert`와 `#[ext]`를 쓴다.
+
+## 컴파일 에러 대응
+
+| 메시지 | 고치는 법 |
+|---|---|
+| `X is not available in module M` | `M`의 `providers(...)`에 `X` 추가, 또는 `imports(Other::{X})` |
+| `dyn T is not available in module M` | `M`에 `binds(dyn T => Impl)` 추가, 또는 `imports(Other::{dyn T})` |
+| `X is not exported by module M` | `M`의 `exports(...)`에 `X` 추가 |
+| `X cannot be injected` | `X`에 `#[injectable]` 추가 |
+| `route ... has no path parameter {x}` | 경로의 이름과 `#[param]` 인자 이름을 맞춤 |
+| `say where this argument comes from` | 인자에 출처 속성 추가 |
+| `every field of an #[injectable] struct must be Arc<T>` | `impl` + `new` 형태로 바꿈 |
+
+## 횡단 관심사를 어디에 둘 것인가
+
+| 하려는 일 | 도구 |
+|---|---|
+| 모든 요청에 적용 (로깅, CORS, 타임아웃) | 미들웨어 |
+| 요청을 통과시킬지 결정 (인증, 권한) | 가드 |
+| 특정 라우트의 요청/응답을 감쌈 | 인터셉터 |
+| 서비스 메서드를 감쌈 (추적, 감사) | 애스펙트 `#[around(..)]` |
+
+## 이 저장소 자체를 수정할 때
+
+- 공개 API를 바꾸면 `docs/`와 해당 rustdoc을 함께 고친다.
+- 매크로가 생성하는 코드는 `::rest_rs::` 절대 경로를 쓴다.
+- 새 기능에는 `crates/rest-rs/tests/` 또는 `crates/rest-rs-http/tests/`에 테스트를 추가한다.
+- 에러 메시지는 "무엇이 문제인지"와 "어떻게 고치는지"를 함께 적는다.

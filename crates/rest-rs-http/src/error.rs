@@ -13,6 +13,7 @@ type Detail = Box<dyn std::error::Error + Send + Sync + 'static>;
 /// The single error type of Rest.rs.
 ///
 /// * `status` + `message` are sent to the client as JSON.
+/// * `details` is optional structured data for the client (e.g. field errors).
 /// * `detail` is only logged, never sent, so internals do not leak.
 ///
 /// Any `std::error::Error` converts into a `500` with `?`. Use the named
@@ -21,6 +22,7 @@ type Detail = Box<dyn std::error::Error + Send + Sync + 'static>;
 pub struct Error {
     status: StatusCode,
     message: Cow<'static, str>,
+    details: Option<serde_json::Value>,
     detail: Option<Detail>,
 }
 
@@ -41,6 +43,7 @@ impl Error {
         Self {
             status,
             message: message.into(),
+            details: None,
             detail: None,
         }
     }
@@ -58,6 +61,10 @@ impl Error {
         conflict => CONFLICT;
         /// `422 Unprocessable Entity`
         unprocessable => UNPROCESSABLE_ENTITY;
+        /// `429 Too Many Requests`
+        too_many_requests => TOO_MANY_REQUESTS;
+        /// `503 Service Unavailable`
+        unavailable => SERVICE_UNAVAILABLE;
     }
 
     /// `500 Internal Server Error`. `detail` is logged, not sent to the client.
@@ -65,6 +72,7 @@ impl Error {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             message: Cow::Borrowed("Internal Server Error"),
+            details: None,
             detail: Some(detail.into()),
         }
     }
@@ -72,6 +80,12 @@ impl Error {
     /// Attach a detail that is logged but not sent to the client.
     pub fn with_detail(mut self, detail: impl Into<Detail>) -> Self {
         self.detail = Some(detail.into());
+        self
+    }
+
+    /// Attach structured data that is sent to the client under `"details"`.
+    pub fn with_details(mut self, details: impl serde::Serialize) -> Self {
+        self.details = serde_json::to_value(details).ok();
         self
     }
 
@@ -116,11 +130,14 @@ impl IntoResponse for Error {
         if self.status.is_server_error() {
             tracing::error!(status = self.status.as_u16(), error = ?self, "request failed");
         }
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "status": self.status.as_u16(),
             "error": self.status.canonical_reason().unwrap_or("Error"),
             "message": self.message,
         });
+        if let Some(details) = self.details {
+            body["details"] = details;
+        }
         Response::json(&body).with_status(self.status)
     }
 }

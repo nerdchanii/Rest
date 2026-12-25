@@ -22,6 +22,3 @@ impl Guard for AuthGuard {
         Ok(())
     }
 }
-
-#[module(providers(AuthGuard), exports(AuthGuard))]
-pub struct AuthModule;

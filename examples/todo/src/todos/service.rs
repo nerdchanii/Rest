@@ -1,63 +1,56 @@
-use std::sync::Mutex;
+use std::sync::Arc;
 
 use rest_rs::prelude::*;
+use rest_rs::Traced;
 
 use super::dto::{CreateTodo, Todo};
+use super::repository::TodoRepository;
+use crate::config::AppConfig;
 
-/// In-memory storage. A real app would inject a database provider here.
+/// Business rules for todos.
+#[injectable]
 pub struct TodoService {
-    todos: Mutex<Vec<Todo>>,
+    todos: Arc<dyn TodoRepository>,
+    config: Arc<AppConfig>,
 }
 
-#[injectable]
 impl TodoService {
-    fn new() -> Self {
-        Self {
-            todos: Mutex::new(Vec::new()),
-        }
-    }
-
-    pub fn list(&self, done: Option<bool>) -> Vec<Todo> {
-        let todos = self.todos.lock().unwrap();
-        todos
-            .iter()
+    pub async fn list(&self, done: Option<bool>) -> Result<Vec<Todo>> {
+        let todos = self.todos.list().await?;
+        Ok(todos
+            .into_iter()
             .filter(|todo| done.is_none_or(|done| todo.done == done))
-            .cloned()
-            .collect()
+            .collect())
     }
 
-    pub fn find(&self, id: u64) -> Result<Todo> {
-        let todos = self.todos.lock().unwrap();
-        todos
-            .iter()
-            .find(|todo| todo.id == id)
-            .cloned()
+    pub async fn find(&self, id: u64) -> Result<Todo> {
+        self.todos
+            .find(id)
+            .await?
             .ok_or_else(|| Error::not_found(format!("todo {id} not found")))
     }
 
-    pub fn create(&self, input: CreateTodo, owner: String) -> Result<Todo> {
-        if input.title.trim().is_empty() {
-            return Err(Error::unprocessable("title must not be empty"));
+    #[around(Traced)]
+    pub async fn create(&self, input: CreateTodo, owner: String) -> Result<Todo> {
+        let owned = self
+            .todos
+            .list()
+            .await?
+            .iter()
+            .filter(|todo| todo.owner == owner)
+            .count();
+        if owned >= self.config.max_todos_per_user {
+            return Err(Error::conflict("todo limit reached"));
         }
-        let mut todos = self.todos.lock().unwrap();
-        let id = todos.last().map_or(1, |todo| todo.id + 1);
-        let todo = Todo {
-            id,
-            title: input.title,
-            done: false,
-            owner,
-        };
-        todos.push(todo.clone());
-        Ok(todo)
+        self.todos.insert(input.title, owner).await
     }
 
-    pub fn remove(&self, id: u64) -> Result<()> {
-        let mut todos = self.todos.lock().unwrap();
-        let index = todos
-            .iter()
-            .position(|todo| todo.id == id)
-            .ok_or_else(|| Error::not_found(format!("todo {id} not found")))?;
-        todos.remove(index);
-        Ok(())
+    #[around(Traced)]
+    pub async fn remove(&self, id: u64) -> Result<()> {
+        if self.todos.remove(id).await? {
+            Ok(())
+        } else {
+            Err(Error::not_found(format!("todo {id} not found")))
+        }
     }
 }

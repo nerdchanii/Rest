@@ -1,0 +1,89 @@
+# 테스트
+
+## 소켓 없이 앱 전체를 호출
+
+`build()`로 만든 `App`에 요청을 직접 넘깁니다.
+
+```rust
+use rest_rs::prelude::*;
+use serde_json::json;
+
+#[tokio::test]
+async fn creates_a_todo() {
+    let app = Application::create::<AppModule>().await.unwrap().build().unwrap();
+
+    let res = app
+        .handle(
+            Request::post("/todos")
+                .with_header("authorization", "Bearer ada")
+                .with_json(&json!({ "title": "write docs" })),
+        )
+        .await;
+
+    assert_eq!(res.status, StatusCode::CREATED);
+    let todo: Todo = res.body_json().unwrap();
+    assert_eq!(todo.title, "write docs");
+}
+```
+
+- 미들웨어, 가드, 인터셉터, 검증이 실제와 똑같이 실행됩니다.
+- 포트를 열지 않으므로 테스트를 병렬로 돌려도 충돌하지 않습니다.
+
+## 요청 만들기
+
+| 메서드 | 용도 |
+|---|---|
+| `Request::get(uri)`, `post`, `put`, `patch`, `delete` | 메서드별 생성 |
+| `Request::new(Method::X, uri)` | 그 외 메서드 |
+| `.with_header(name, value)` | 헤더 (이름은 소문자) |
+| `.with_json(&value)` | JSON 본문 |
+| `.with_body(bytes)` | 임의 본문 |
+
+## 응답 확인
+
+| 필드/메서드 | 내용 |
+|---|---|
+| `res.status` | 상태 코드 |
+| `res.headers` | 헤더 |
+| `res.body_text()` | 본문 문자열 |
+| `res.body_json::<T>()` | 본문을 JSON으로 파싱 |
+
+## provider 교체
+
+실제 의존성 대신 가짜를 넣습니다.
+
+```rust
+struct BrokenRepository;
+
+#[async_trait]
+impl TodoRepository for BrokenRepository {
+    async fn list(&self) -> Result<Vec<Todo>> {
+        Err(Error::internal("connection refused"))
+    }
+    // ...
+}
+
+#[tokio::test]
+async fn store_failure_is_a_500() {
+    let app = Application::builder::<AppModule>()
+        .override_with::<dyn TodoRepository>(Arc::new(BrokenRepository))
+        .create()
+        .await
+        .unwrap()
+        .build()
+        .unwrap();
+
+    let res = app.handle(Request::get("/todos")).await;
+    assert_eq!(res.status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+```
+
+- 타입 인자는 **주입되는 타입**입니다: `dyn TodoRepository` 또는 `AppConfig` 같은 구체 타입.
+- 그 타입을 주입받는 모든 모듈에 적용됩니다.
+- 교체된 타입의 원래 생성자는 실행되지 않습니다.
+
+## 권장 테스트
+
+- **부팅 테스트 하나**: `Application::create::<AppModule>()`가 성공하는지. 의존성 순환과 생성자 실패를 잡습니다.
+- **기능별 API 테스트**: 정상 흐름과 4xx 흐름.
+- **서비스 단위 테스트**: 리포지토리 트레이트를 가짜로 구현해 서비스만 직접 생성합니다.

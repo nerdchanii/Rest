@@ -1,23 +1,48 @@
 use proc_macro2::TokenStream;
-use quote::{quote, quote_spanned};
+use quote::{quote, quote_spanned, ToTokens};
+use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{
-    parenthesized, Error, Fields, Ident, ItemStruct, Path, PathSegment, Result, Token, Type,
-    UseTree,
+    braced, parenthesized, token, Error, Fields, Ident, ItemStruct, Path, PathSegment, Result,
+    Token, Type,
 };
 
 /// One entry of `imports(...)`: a module and the providers taken from it.
 struct Import {
     module: Path,
-    types: Vec<Ident>,
+    types: Vec<Type>,
+}
+
+/// One entry of `binds(...)`: `dyn Trait => Implementation`.
+struct Bind {
+    interface: Type,
+    implementation: Type,
+}
+
+impl Parse for Bind {
+    fn parse(input: ParseStream) -> Result<Self> {
+        let interface: Type = input.parse()?;
+        if !matches!(interface, Type::TraitObject(_)) {
+            return Err(Error::new(
+                interface.span(),
+                "expected a trait object: `binds(dyn Trait => Implementation)`",
+            ));
+        }
+        input.parse::<Token![=>]>()?;
+        Ok(Self {
+            interface,
+            implementation: input.parse()?,
+        })
+    }
 }
 
 #[derive(Default)]
 struct Args {
     imports: Vec<Import>,
     providers: Vec<Type>,
+    binds: Vec<Bind>,
     controllers: Vec<Type>,
     exports: Vec<Type>,
 }
@@ -31,19 +56,15 @@ impl Parse for Args {
             parenthesized!(content in input);
             match key.to_string().as_str() {
                 "imports" => {
-                    for tree in Punctuated::<UseTree, Token![,]>::parse_terminated(&content)? {
-                        args.imports.push(import(
-                            tree,
-                            Path {
-                                leading_colon: None,
-                                segments: Punctuated::new(),
-                            },
-                        )?);
-                    }
+                    args.imports
+                        .extend(Punctuated::<Import, Token![,]>::parse_terminated(&content)?);
                 }
                 "providers" => args
                     .providers
                     .extend(Punctuated::<Type, Token![,]>::parse_terminated(&content)?),
+                "binds" => args
+                    .binds
+                    .extend(Punctuated::<Bind, Token![,]>::parse_terminated(&content)?),
                 "controllers" => args
                     .controllers
                     .extend(Punctuated::<Type, Token![,]>::parse_terminated(&content)?),
@@ -53,7 +74,7 @@ impl Parse for Args {
                 _ => {
                     return Err(Error::new(
                         key.span(),
-                        "unknown module option; expected `imports`, `providers`, `controllers` or `exports`",
+                        "unknown module option; expected `imports`, `providers`, `binds`, `controllers` or `exports`",
                     ));
                 }
             }
@@ -65,40 +86,30 @@ impl Parse for Args {
     }
 }
 
-/// `a::Other` -> module only; `a::Other::{X, Y}` -> module plus imported providers.
-fn import(tree: UseTree, mut module: Path) -> Result<Import> {
-    match tree {
-        UseTree::Path(path) => {
-            module.segments.push(PathSegment::from(path.ident));
-            import(*path.tree, module)
-        }
-        UseTree::Name(name) => {
-            module.segments.push(PathSegment::from(name.ident));
-            Ok(Import {
-                module,
-                types: Vec::new(),
-            })
-        }
-        UseTree::Group(group) => {
-            if module.segments.is_empty() {
-                return Err(Error::new(
-                    group.span(),
-                    "expected `Module::{Provider, ..}`",
-                ));
+/// `a::Other` -> module only; `a::Other::{X, dyn Y}` -> module plus imported providers.
+impl Parse for Import {
+    fn parse(input: ParseStream) -> Result<Self> {
+        let mut module = Path {
+            leading_colon: None,
+            segments: Punctuated::new(),
+        };
+        let mut types = Vec::new();
+        loop {
+            module
+                .segments
+                .push(PathSegment::from(input.call(Ident::parse_any)?));
+            if !input.peek(Token![::]) {
+                break;
             }
-            let mut types = Vec::new();
-            for item in group.items {
-                match item {
-                    UseTree::Name(name) => types.push(name.ident),
-                    other => return Err(Error::new(other.span(), "expected a provider name")),
-                }
+            input.parse::<Token![::]>()?;
+            if input.peek(token::Brace) {
+                let content;
+                braced!(content in input);
+                types.extend(Punctuated::<Type, Token![,]>::parse_terminated(&content)?);
+                break;
             }
-            Ok(Import { module, types })
         }
-        other => Err(Error::new(
-            other.span(),
-            "expected `Module` or `Module::{Provider, ..}`",
-        )),
+        Ok(Self { module, types })
     }
 }
 
@@ -113,6 +124,20 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
     }
     let name = &item.ident;
 
+    for bind in &args.binds {
+        let implementation = bind.implementation.to_token_stream().to_string();
+        if args
+            .providers
+            .iter()
+            .any(|provider| provider.to_token_stream().to_string() == implementation)
+        {
+            return Err(Error::new(
+                bind.implementation.span(),
+                "this type is already bound here; remove it from `providers(...)` so it is only reachable through the trait",
+            ));
+        }
+    }
+
     // Providers and controllers are owned (and built) by this module. The span
     // of each entry is kept so that "X is not available" points at the entry.
     let owned = args.providers.iter().chain(&args.controllers).map(|ty| {
@@ -122,6 +147,28 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
                     container: &mut ::rest_rs::Container,
                 ) -> ::rest_rs::BootFuture<'_, ::rest_rs::Result<::std::sync::Arc<#ty>>> {
                     ::std::boxed::Box::pin(container.get_or_build::<#name, #ty>())
+                }
+            }
+        }
+    });
+
+    // A binding builds the implementation and hands it out as the trait object.
+    let bound = args.binds.iter().map(|bind| {
+        let interface = &bind.interface;
+        let implementation = &bind.implementation;
+        quote_spanned! {implementation.span()=>
+            impl ::rest_rs::Has<#interface> for #name {
+                fn resolve(
+                    container: &mut ::rest_rs::Container,
+                ) -> ::rest_rs::BootFuture<'_, ::rest_rs::Result<::std::sync::Arc<#interface>>> {
+                    ::std::boxed::Box::pin(async move {
+                        if let ::std::option::Option::Some(replacement) = container.overridden::<#interface>() {
+                            return ::rest_rs::Result::Ok(replacement);
+                        }
+                        let implementation: ::std::sync::Arc<#implementation> =
+                            container.get_or_build::<#name, #implementation>().await?;
+                        ::rest_rs::Result::Ok(implementation as ::std::sync::Arc<#interface>)
+                    })
                 }
             }
         }
@@ -150,6 +197,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
 
     let import_modules = args.imports.iter().map(|import| &import.module);
     let providers = &args.providers;
+    let interfaces = args.binds.iter().map(|bind| &bind.interface);
     let register_controllers = args.controllers.iter().map(|ty| {
         quote_spanned! {ty.span()=>
             let controller = <Self as ::rest_rs::Has<#ty>>::resolve(container).await?;
@@ -161,6 +209,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
         #item
 
         #(#owned)*
+        #(#bound)*
         #(#imported)*
         #(#exported)*
 
@@ -175,6 +224,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
                     }
                     #(<#import_modules as ::rest_rs::Module>::register(container, router).await?;)*
                     #(<Self as ::rest_rs::Has<#providers>>::resolve(container).await?;)*
+                    #(<Self as ::rest_rs::Has<#interfaces>>::resolve(container).await?;)*
                     #(#register_controllers)*
                     ::rest_rs::Result::Ok(())
                 })

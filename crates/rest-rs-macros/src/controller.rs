@@ -15,11 +15,12 @@ const METHODS: [(&str, &str); 5] = [
     ("patch", "PATCH"),
     ("delete", "DELETE"),
 ];
-const SOURCES: [&str; 4] = ["param", "query", "body", "ext"];
+const SOURCES: [&str; 5] = ["param", "query", "body", "header", "ext"];
 
 struct Args {
     prefix: LitStr,
     guards: Vec<Type>,
+    interceptors: Vec<Type>,
 }
 
 impl Parse for Args {
@@ -29,30 +30,40 @@ impl Parse for Args {
         }
         let prefix: LitStr = input.parse()?;
         let mut guards = Vec::new();
+        let mut interceptors = Vec::new();
         while input.peek(Token![,]) {
             input.parse::<Token![,]>()?;
             if input.is_empty() {
                 break;
             }
             let key: Ident = input.parse()?;
-            if key != "guard" {
-                return Err(Error::new(
-                    key.span(),
-                    "unknown controller option; expected `guard(...)`",
-                ));
-            }
             let content;
             parenthesized!(content in input);
-            guards.extend(Punctuated::<Type, Token![,]>::parse_terminated(&content)?);
+            let types = Punctuated::<Type, Token![,]>::parse_terminated(&content)?;
+            if key == "guard" {
+                guards.extend(types);
+            } else if key == "intercept" {
+                interceptors.extend(types);
+            } else {
+                return Err(Error::new(
+                    key.span(),
+                    "unknown controller option; expected `guard(...)` or `intercept(...)`",
+                ));
+            }
         }
-        Ok(Self { prefix, guards })
+        Ok(Self {
+            prefix,
+            guards,
+            interceptors,
+        })
     }
 }
 
 enum Source {
     Param(String),
-    Query,
-    Body,
+    Query { validate: bool },
+    Body { validate: bool },
+    Header(LitStr),
     Ext,
     Request,
 }
@@ -68,10 +79,17 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
     }
 
     let mut routes = Vec::new();
-    let mut guard_types = args.guards.clone();
+    // Every guard and interceptor type used anywhere in this controller: the
+    // module must be able to supply each of them.
+    let mut needed: Vec<Type> = args
+        .guards
+        .iter()
+        .chain(&args.interceptors)
+        .cloned()
+        .collect();
     for member in &mut item.items {
         if let ImplItem::Fn(function) = member {
-            if let Some(route) = expand_route(function, &args, &mut guard_types)? {
+            if let Some(route) = expand_route(function, &args, &mut needed)? {
                 routes.push(route);
             }
         }
@@ -83,7 +101,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
 
         impl<__M> ::rest_rs::Controller<__M> for #self_ty
         where
-            __M: 'static #(+ ::rest_rs::Has<#guard_types>)*,
+            __M: 'static #(+ ::rest_rs::Has<#needed>)*,
         {
             async fn mount(
                 __this: ::std::sync::Arc<Self>,
@@ -100,11 +118,12 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
 fn expand_route(
     function: &mut ImplItemFn,
     args: &Args,
-    guard_types: &mut Vec<Type>,
+    needed: &mut Vec<Type>,
 ) -> Result<Option<TokenStream>> {
     // Pull our attributes off the method; everything else stays.
     let mut route: Option<(&str, LitStr)> = None;
     let mut guards = args.guards.clone();
+    let mut interceptors = args.interceptors.clone();
     let mut kept = Vec::new();
     for attr in std::mem::take(&mut function.attrs) {
         if let Some((_, method)) = METHODS.iter().find(|(name, _)| attr.path().is_ident(name)) {
@@ -121,8 +140,12 @@ fn expand_route(
             route = Some((method, path));
         } else if attr.path().is_ident("guard") {
             let extra = attr.parse_args_with(Punctuated::<Type, Token![,]>::parse_terminated)?;
-            guard_types.extend(extra.iter().cloned());
+            needed.extend(extra.iter().cloned());
             guards.extend(extra);
+        } else if attr.path().is_ident("intercept") {
+            let extra = attr.parse_args_with(Punctuated::<Type, Token![,]>::parse_terminated)?;
+            needed.extend(extra.iter().cloned());
+            interceptors.extend(extra);
         } else {
             kept.push(attr);
         }
@@ -163,6 +186,8 @@ fn expand_route(
         let source = take_source(&mut arg.attrs, &arg.pat, &arg.ty)?;
         let ty = &arg.ty;
         let var = format_ident!("__arg_{index}");
+        let validate =
+            |enabled: bool| enabled.then(|| quote!(::rest_rs::Validate::validate(&#var)?;));
         match source {
             Source::Param(name) => {
                 if !path_params.contains(&name) {
@@ -175,15 +200,42 @@ fn expand_route(
                 bound_params.push(name);
                 call_args.push(quote!(#var));
             }
-            Source::Query => {
-                extract.push(quote!(let #var: #ty = __req.query()?;));
+            Source::Query { validate: enabled } => {
+                let check = validate(enabled);
+                extract.push(quote!(let #var: #ty = __req.query()?; #check));
+                call_args.push(quote!(#var));
+            }
+            Source::Header(name) => {
+                let lowercase = name.value().to_ascii_lowercase();
+                if is_option(ty) {
+                    extract.push(quote! {
+                        let #var: #ty = match __req.header(#lowercase) {
+                            ::std::option::Option::Some(raw) => ::std::option::Option::Some(raw.parse().map_err(|_| {
+                                ::rest_rs::Error::bad_request(::std::concat!("invalid header `", #lowercase, "`"))
+                            })?),
+                            ::std::option::Option::None => ::std::option::Option::None,
+                        };
+                    });
+                } else {
+                    extract.push(quote! {
+                        let #var: #ty = __req
+                            .header(#lowercase)
+                            .ok_or_else(|| {
+                                ::rest_rs::Error::bad_request(::std::concat!("missing header `", #lowercase, "`"))
+                            })?
+                            .parse()
+                            .map_err(|_| {
+                                ::rest_rs::Error::bad_request(::std::concat!("invalid header `", #lowercase, "`"))
+                            })?;
+                    });
+                }
                 call_args.push(quote!(#var));
             }
             Source::Ext => {
                 extract.push(quote!(let #var: #ty = __req.require::<#ty>()?;));
                 call_args.push(quote!(#var));
             }
-            Source::Body => {
+            Source::Body { validate: enabled } => {
                 if has_body {
                     return Err(Error::new(
                         arg.pat.span(),
@@ -191,7 +243,8 @@ fn expand_route(
                     ));
                 }
                 has_body = true;
-                extract.push(quote!(let #var: #ty = __req.json().await?;));
+                let check = validate(enabled);
+                extract.push(quote!(let #var: #ty = __req.json().await?; #check));
                 call_args.push(quote!(#var));
             }
             Source::Request => {
@@ -221,27 +274,59 @@ fn expand_route(
     let guard_vars: Vec<_> = (0..guards.len())
         .map(|i| format_ident!("__guard_{i}"))
         .collect();
+    let interceptor_vars: Vec<_> = (0..interceptors.len())
+        .map(|i| format_ident!("__interceptor_{i}"))
+        .collect();
+
+    // Extract the arguments, call the method, turn the output into a response.
+    let invoke = quote! {
+        #(#extract)*
+        let __out = __this.#name(#(#call_args),*).await;
+        ::rest_rs::Result::<::rest_rs::Response>::Ok(::rest_rs::IntoResponse::into_response(__out))
+    };
+
+    // Without interceptors the handler runs inline. With interceptors it
+    // becomes the innermost `Next`, wrapped by each interceptor in turn.
+    let run = match interceptor_vars.split_first() {
+        None => invoke,
+        Some((outermost, inner)) => {
+            let wrap = inner.iter().rev().map(|var| {
+                quote! {
+                    let __next = ::rest_rs::Next::new(move |__req: ::rest_rs::Request| async move {
+                        ::rest_rs::Interceptor::intercept(&*#var, __req, __next).await
+                    });
+                }
+            });
+            quote! {
+                let __next = ::rest_rs::Next::new(move |mut __req: ::rest_rs::Request| async move { #invoke });
+                #(#wrap)*
+                ::rest_rs::Result::<::rest_rs::Response>::Ok(
+                    ::rest_rs::Interceptor::intercept(&*#outermost, __req, __next).await,
+                )
+            }
+        }
+    };
 
     Ok(Some(quote! {
         {
             let __this = __this.clone();
             #(let #guard_vars = <__M as ::rest_rs::Has<#guards>>::resolve(__container).await?;)*
+            #(let #interceptor_vars = <__M as ::rest_rs::Has<#interceptors>>::resolve(__container).await?;)*
             __router.add(::rest_rs::Method::#method, #path, move |mut __req: ::rest_rs::Request| {
                 let __this = __this.clone();
                 #(let #guard_vars = #guard_vars.clone();)*
+                #(let #interceptor_vars = #interceptor_vars.clone();)*
                 #[allow(unused_mut, unused_variables)]
                 async move {
                     #(::rest_rs::Guard::check(&*#guard_vars, &mut __req).await?;)*
-                    #(#extract)*
-                    let __out = __this.#name(#(#call_args),*).await;
-                    ::rest_rs::Result::<::rest_rs::Response>::Ok(::rest_rs::IntoResponse::into_response(__out))
+                    #run
                 }
             });
         }
     }))
 }
 
-/// Remove and interpret the `#[param]` / `#[query]` / `#[body]` / `#[ext]` attribute of an argument.
+/// Remove and interpret the source attribute (`#[param]`, `#[body]`, ...) of an argument.
 fn take_source(attrs: &mut Vec<Attribute>, pat: &Pat, ty: &Type) -> Result<Source> {
     let mut source = None;
     let mut kept = Vec::new();
@@ -272,8 +357,15 @@ fn take_source(attrs: &mut Vec<Attribute>, pat: &Pat, ty: &Type) -> Result<Sourc
                 };
                 Source::Param(name)
             }
-            "query" => Source::Query,
-            "body" => Source::Body,
+            "query" => Source::Query {
+                validate: wants_validation(&attr)?,
+            },
+            "body" => Source::Body {
+                validate: wants_validation(&attr)?,
+            },
+            "header" => Source::Header(attr.parse_args::<LitStr>().map_err(|_| {
+                Error::new(attr.span(), "name the header: `#[header(\"x-api-key\")]`")
+            })?),
             _ => Source::Ext,
         });
     }
@@ -288,8 +380,31 @@ fn take_source(attrs: &mut Vec<Attribute>, pat: &Pat, ty: &Type) -> Result<Sourc
     }
     Err(Error::new(
         pat.span(),
-        "say where this argument comes from: `#[param]`, `#[query]`, `#[body]` or `#[ext]` (or take `req: Request`)",
+        "say where this argument comes from: `#[param]`, `#[query]`, `#[body]`, `#[header(\"name\")]` or `#[ext]` \
+         (or take `req: Request`)",
     ))
+}
+
+/// `#[body]` -> false, `#[body(validate)]` -> true
+fn wants_validation(attr: &Attribute) -> Result<bool> {
+    match &attr.meta {
+        Meta::Path(_) => Ok(false),
+        _ => {
+            let option: Ident = attr.parse_args()?;
+            if option == "validate" {
+                Ok(true)
+            } else {
+                Err(Error::new(
+                    option.span(),
+                    "unknown option; expected `validate`",
+                ))
+            }
+        }
+    }
+}
+
+fn is_option(ty: &Type) -> bool {
+    matches!(ty, Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == "Option"))
 }
 
 fn join_paths(prefix: &str, path: &str) -> String {

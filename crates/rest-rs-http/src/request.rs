@@ -150,6 +150,13 @@ impl Request {
             .map_err(|e| Error::bad_request(format!("invalid JSON body: {e}")))
     }
 
+    /// The body deserialized from `application/x-www-form-urlencoded` into `T`. Failure is a `400`.
+    pub async fn form<T: DeserializeOwned>(&mut self) -> Result<T> {
+        let bytes = self.bytes().await?;
+        serde_urlencoded::from_bytes(&bytes)
+            .map_err(|e| Error::bad_request(format!("invalid form body: {e}")))
+    }
+
     /// Attach request-scoped data (e.g. the authenticated user) for later handlers.
     pub fn insert<T: Clone + Send + Sync + 'static>(&mut self, value: T) {
         self.extensions.insert(value);

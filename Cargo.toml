@@ -13,6 +13,7 @@ rest-rs-http = { path = "crates/rest-rs-http", version = "0.1.0" }
 rest-rs-macros = { path = "crates/rest-rs-macros", version = "0.1.0" }
 rest-rs = { path = "crates/rest-rs", version = "0.1.0" }
 
+async-trait = "0.1"
 bytes = "1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 http = "1"

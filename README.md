@@ -16,28 +16,48 @@ Rust 백엔드를 위한 두 계층 스택입니다.
 use std::sync::Arc;
 use rest_rs::prelude::*;
 
+// 서비스: 리포지토리 트레이트에만 의존
+#[injectable]
+pub struct TodoService {
+    todos: Arc<dyn TodoRepository>,
+}
+
+impl TodoService {
+    #[around(Traced)]                       // AOP: 메서드를 애스펙트로 감쌈
+    pub async fn create(&self, input: CreateTodo, owner: String) -> Result<Todo> {
+        self.todos.insert(input.title, owner).await
+    }
+}
+
+// 컨트롤러: HTTP 입출력만
 #[injectable]
 pub struct TodoController {
     todos: Arc<TodoService>,
 }
 
-#[controller("/todos")]
+#[controller("/todos", intercept(ResponseTime))]
 impl TodoController {
     #[get("/{id}")]
     async fn find(&self, #[param] id: u64) -> Result<Json<Todo>> {
-        Ok(Json(self.todos.find(id)?))
+        Ok(Json(self.todos.find(id).await?))
     }
 
     #[post]
     #[guard(AuthGuard)]
-    async fn create(&self, #[ext] user: CurrentUser, #[body] input: CreateTodo) -> Result<(StatusCode, Json<Todo>)> {
-        Ok((StatusCode::CREATED, Json(self.todos.create(input, user.name)?)))
+    async fn create(
+        &self,
+        #[ext] user: CurrentUser,
+        #[body(validate)] input: CreateTodo,
+    ) -> Result<(StatusCode, Json<Todo>)> {
+        Ok((StatusCode::CREATED, Json(self.todos.create(input, user.name).await?)))
     }
 }
 
+// 모듈: 무엇을 제공하고, 가져오고, 내보내는지
 #[module(
-    imports(AuthModule::{AuthGuard}),
+    imports(CommonModule::{AuthGuard, ResponseTime}),
     providers(TodoService),
+    binds(dyn TodoRepository => InMemoryTodoRepository),
     controllers(TodoController),
     exports(TodoService),
 )]
@@ -59,6 +79,24 @@ cargo run -p todo
 cargo test --workspace
 ```
 
+## 문서
+
+- **[가이드](docs/README.md)**: 시작하기, 아키텍처, DI, 컨트롤러, AOP, 검증, 에러, 설정, 테스트, 코어
+- **[AGENTS.md](AGENTS.md)**: 에이전트(와 사람)가 코드를 쓸 때 지킬 규칙
+
+## 기능
+
+| 영역 | 내용 |
+|---|---|
+| DI | 컴파일 타임 검사, 싱글턴 provider, `async` 생성자 |
+| 모듈 | `imports` / `exports`로 경계 명시, 트레이트 바인딩(`binds`) |
+| 컨트롤러 | 경로·쿼리·본문·헤더·요청 데이터를 타입으로 받음 |
+| AOP | 미들웨어, 가드, 인터셉터, 애스펙트(`#[around]`) |
+| 검증 | `#[derive(Validate)]`, 실패 시 필드별 `422` |
+| 설정 | 타입이 있는 환경 변수, 부팅 때 검증 |
+| 테스트 | 소켓 없이 앱 호출, provider 교체 |
+| 미들웨어 | 로거, 요청 ID, 타임아웃, CORS |
+
 ## 설계 결정
 
 ### 1. 런타임 에러를 줄이는 방법
@@ -71,9 +109,10 @@ cargo test --workspace
 | export 하지 않은 provider를 import | 컴파일 |
 | `#[param] id`인데 경로에 `{id}`가 없음 (또는 그 반대) | 컴파일 |
 | 인자의 출처(`#[param]` 등)를 안 적음 | 컴파일 |
-| 가드가 모듈에 없음 | 컴파일 |
-| 의존성 순환, 생성자 실패, 라우트 충돌 | 부팅 (요청을 받기 전) |
+| 가드·인터셉터가 모듈에 없음 | 컴파일 |
+| 의존성 순환, 생성자 실패, 라우트 충돌, 환경 변수 누락 | 부팅 (요청을 받기 전) |
 | 잘못된 JSON / 쿼리 / 경로 값 | 요청 시 `400` 응답 |
+| 검증 규칙 위반 | 요청 시 `422` 응답 |
 | 핸들러 panic | 요청 시 `500` 응답 (서버는 계속 동작) |
 
 DI 누락 시 컴파일러가 내는 메시지입니다.
@@ -96,7 +135,7 @@ error[E0277]: `Db` is not available in module `UserModule`
   - 핸들러: `async fn(Request) -> impl IntoResponse`
   - 미들웨어: `async fn(Request, Next) -> impl IntoResponse`
   - provider: `#[injectable]` (struct 또는 `new`가 있는 `impl`)
-- **출처를 코드에 적습니다.** 핸들러 인자는 `#[param]`, `#[query]`, `#[body]`, `#[ext]` 중 하나를 붙입니다. 타입 추론으로 정해지는 숨은 규칙이 없습니다.
+- **출처를 코드에 적습니다.** 핸들러 인자는 `#[param]`, `#[query]`, `#[body]`, `#[header]`, `#[ext]` 중 하나를 붙입니다. 타입 추론으로 정해지는 숨은 규칙이 없습니다.
 - **import도 명시적입니다.** `imports(AuthModule::{AuthGuard})`처럼 무엇을 가져오는지 적습니다. `use` 문과 같은 모양입니다.
 - **에러 메시지가 고치는 법을 알려줍니다.** `#[diagnostic::on_unimplemented]`와 매크로 span으로 원인 위치를 가리킵니다.
 - **타입이 단순합니다.** `Request`와 `Response`는 제네릭이 없는 구조체이고, `Response`는 필드가 공개되어 있습니다.
@@ -107,7 +146,8 @@ error[E0277]: `Db` is not available in module `UserModule`
 - `hyper` 1.x + `tokio` 위에서 HTTP/1.1과 HTTP/2를 처리합니다.
 - 라우팅은 `matchit`(radix tree)을 씁니다.
 - 요청 경로에는 DI 조회, 리플렉션, 락이 없습니다.
-- 요청당 추가 비용은 핸들러 future 박싱 1회와, 미들웨어마다 박싱 1회입니다.
+- 요청당 추가 비용은 핸들러 future 박싱 1회와, 미들웨어·인터셉터마다 박싱 1회입니다.
+- 애스펙트는 컴파일 타임에 엮이므로 박싱이 없습니다.
 - 같은 일을 하는 axum 서버와 처리량이 비슷합니다. 아래는 서버를 코어 1개에 고정하고 `wrk`(연결 64개, 10초)로 3회 측정한 중앙값입니다.
 
 | 시나리오 | axum 0.8 | `rest-rs-http` | `rest-rs` |
@@ -131,23 +171,12 @@ error[E0277]: `Db` is not available in module `UserModule`
 | 로깅 | `tracing` | 구조화 로그 |
 | 매크로 | `syn`, `quote` | 표준 |
 
-## 코드 작성 규칙 (사람과 에이전트 공통)
-
-- 기능 하나에 폴더 하나: `todos/{mod.rs, controller.rs, service.rs, dto.rs}`. `mod.rs`에 `#[module]`을 둡니다.
-- 컨트롤러는 얇게, 로직은 서비스에 둡니다.
-- provider의 의존성은 항상 `Arc<T>`입니다.
-- 자체 상태가 있는 provider는 `#[injectable] impl X { fn new(..) -> Self }` 형태를 씁니다. `new`는 `async`일 수 있고 `Result<Self>`를 반환할 수 있습니다.
-- 클라이언트에 보여줄 에러는 `Error::not_found(..)`, `Error::bad_request(..)` 등으로 만듭니다. 그 외에는 `?`만 씁니다.
-- `unwrap`/`expect`는 요청 경로에서 쓰지 않습니다.
-- 새 provider를 만들면 모듈의 `providers(...)`에 추가합니다. 빠뜨리면 컴파일러가 알려줍니다.
-- 다른 모듈의 provider가 필요하면 그 모듈의 `exports(...)`와 내 모듈의 `imports(Module::{T})`에 추가합니다.
-
 ## 아직 없는 것
 
 - 스트리밍 응답, WebSocket, SSE
-- 입력 검증(validation) 계층
-- 테스트용 provider 교체(mock)
-- trait 객체(`Arc<dyn Trait>`) 주입
 - 요청 범위(request-scoped) provider
-- OpenAPI 생성, CORS/압축 미들웨어, TLS
+- 결과를 들여다보거나 재시도하는 애스펙트 (트랜잭션, retry)
+- 종료 훅(shutdown hook)
+- OpenAPI 생성, 압축 미들웨어, TLS
 - `tower` 미들웨어 어댑터
+- crates.io 게시

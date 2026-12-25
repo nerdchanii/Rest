@@ -12,6 +12,8 @@ use crate::{Error, Injectable, Result};
 pub struct Container {
     /// Keyed by (owning module, provider type): each module owns its providers.
     instances: HashMap<(TypeId, TypeId), Arc<dyn Any + Send + Sync>>,
+    /// Replacements keyed by the injected type; each value is an `Arc<T>`.
+    overrides: HashMap<TypeId, Box<dyn Any>>,
     resolving: Vec<((TypeId, TypeId), &'static str)>,
     modules: HashSet<TypeId>,
 }
@@ -19,6 +21,19 @@ pub struct Container {
 impl Container {
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn set_override<T: ?Sized + 'static>(&mut self, instance: Arc<T>) {
+        self.overrides.insert(TypeId::of::<T>(), Box::new(instance));
+    }
+
+    /// The replacement registered for `T`, if any.
+    #[doc(hidden)]
+    pub fn overridden<T: ?Sized + 'static>(&self) -> Option<Arc<T>> {
+        self.overrides
+            .get(&TypeId::of::<T>())?
+            .downcast_ref::<Arc<T>>()
+            .cloned()
     }
 
     /// Returns `true` the first time a module is seen, so that a module
@@ -31,6 +46,10 @@ impl Container {
     /// The instance of `T` owned by module `M`, building it on first use.
     #[doc(hidden)]
     pub async fn get_or_build<M: 'static, T: Injectable<M>>(&mut self) -> Result<Arc<T>> {
+        if let Some(replacement) = self.overridden::<T>() {
+            return Ok(replacement);
+        }
+
         let key = (TypeId::of::<M>(), TypeId::of::<T>());
         if let Some(instance) = self.instances.get(&key) {
             let instance = instance.clone().downcast::<T>();

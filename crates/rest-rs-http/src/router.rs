@@ -19,24 +19,43 @@ struct Chain {
     endpoint: BoxHandler,
 }
 
-/// The rest of the middleware chain, ending in the route handler.
-pub struct Next {
-    chain: Arc<Chain>,
-    index: usize,
+/// The rest of the chain: the remaining middleware, then the route handler.
+pub struct Next(NextKind);
+
+enum NextKind {
+    Chain { chain: Arc<Chain>, index: usize },
+    Handler(Box<dyn FnOnce(Request) -> BoxFuture<'static, Response> + Send>),
 }
 
 impl Next {
+    /// A `Next` that ends in `handler`. Used to wrap a single handler,
+    /// e.g. by the interceptors of the `rest-rs` framework.
+    pub fn new<H, Fut, R>(handler: H) -> Self
+    where
+        H: FnOnce(Request) -> Fut + Send + 'static,
+        Fut: Future<Output = R> + Send + 'static,
+        R: IntoResponse,
+    {
+        Next(NextKind::Handler(Box::new(move |req| {
+            let future = handler(req);
+            Box::pin(async move { future.await.into_response() })
+        })))
+    }
+
     /// Run the remaining middleware and the handler.
     pub async fn run(self, req: Request) -> Response {
-        match self.chain.middleware.get(self.index) {
-            Some(middleware) => {
-                let next = Next {
-                    chain: self.chain.clone(),
-                    index: self.index + 1,
-                };
-                middleware(req, next).await
-            }
-            None => (self.chain.endpoint)(req).await,
+        match self.0 {
+            NextKind::Chain { chain, index } => match chain.middleware.get(index) {
+                Some(middleware) => {
+                    let next = Next(NextKind::Chain {
+                        chain: chain.clone(),
+                        index: index + 1,
+                    });
+                    middleware(req, next).await
+                }
+                None => (chain.endpoint)(req).await,
+            },
+            NextKind::Handler(handler) => handler(req).await,
         }
     }
 }
@@ -51,10 +70,10 @@ fn wrap(middleware: Vec<BoxMiddleware>, endpoint: BoxHandler) -> BoxHandler {
     });
     Arc::new(move |req| {
         Box::pin(
-            Next {
+            Next(NextKind::Chain {
                 chain: chain.clone(),
                 index: 0,
-            }
+            })
             .run(req),
         )
     })
@@ -235,6 +254,13 @@ impl RouteTable {
         if let Some((handler, params)) = found {
             req.set_params(params);
             return handler(req);
+        }
+
+        // `HEAD` is answered by the `GET` route, without the body.
+        if req.method == Method::HEAD {
+            req.method = Method::GET;
+            let response = self.dispatch(req);
+            return Box::pin(async move { response.await.with_body(bytes::Bytes::new()) });
         }
 
         let allowed: Vec<&str> = self

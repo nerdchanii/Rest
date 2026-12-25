@@ -1,3 +1,4 @@
+use rest_rs::Validate;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -8,8 +9,9 @@ pub struct Todo {
     pub owner: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Validate)]
 pub struct CreateTodo {
+    #[validate(not_blank, length(max = 100))]
     pub title: String,
 }
 
