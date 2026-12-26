@@ -21,6 +21,7 @@
 //! cookie, restrict it with [`Options::allow_origins`].
 
 use std::future::Future;
+use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
@@ -35,6 +36,9 @@ use tokio_tungstenite::WebSocketStream;
 use crate::error::{Error, Result};
 use crate::request::Request;
 use crate::response::Response;
+
+/// How long a closing handshake may take before the socket is dropped.
+const GOODBYE: Duration = Duration::from_secs(2);
 
 /// A message to or from the peer. Pings are answered automatically.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +62,8 @@ impl Message {
 #[derive(Debug, Clone)]
 pub struct Options {
     max_message_bytes: usize,
+    max_send_bytes: Option<usize>,
+    keep_alive: Option<Duration>,
     allowed_origins: Option<Vec<String>>,
     any_origin: bool,
 }
@@ -66,6 +72,8 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             max_message_bytes: 1024 * 1024,
+            max_send_bytes: None,
+            keep_alive: Some(Duration::from_secs(30)),
             allowed_origins: None,
             any_origin: false,
         }
@@ -81,6 +89,32 @@ impl Options {
     /// larger one closes the connection.
     pub fn max_message_bytes(mut self, bytes: usize) -> Self {
         self.max_message_bytes = bytes;
+        self
+    }
+
+    /// How much outgoing data may wait for a client that is slow to read
+    /// (default: 4 MiB, or twice `max_message_bytes` if that is more).
+    /// Past it the socket fails. This is also the largest message that
+    /// can be sent.
+    pub fn max_send_bytes(mut self, bytes: usize) -> Self {
+        self.max_send_bytes = Some(bytes);
+        self
+    }
+
+    /// Ping the client this often while the handler waits in
+    /// [`WebSocket::recv`], and close the socket when nothing at all has
+    /// arrived for two intervals (default 30s). This is what notices a
+    /// client that vanished without closing, and it keeps proxies from
+    /// dropping a quiet connection.
+    pub fn keep_alive(mut self, interval: Duration) -> Self {
+        self.keep_alive = Some(interval);
+        self
+    }
+
+    /// Never ping, and keep a silent socket open for as long as the
+    /// connection lasts.
+    pub fn no_keep_alive(mut self) -> Self {
+        self.keep_alive = None;
         self
     }
 
@@ -140,6 +174,15 @@ fn valid_key(key: &str) -> bool {
 pub struct WebSocket {
     inner: WebSocketStream<TokioIo<Upgraded>>,
     guard: Option<crate::server::ConnectionGuard>,
+    keep_alive: Option<(Duration, tokio::time::Interval)>,
+    last_heard: tokio::time::Instant,
+}
+
+/// What `recv` woke up for.
+enum Woke {
+    Frame(Option<std::result::Result<Raw, tokio_tungstenite::tungstenite::Error>>),
+    Shutdown,
+    PingDue(Duration),
 }
 
 impl WebSocket {
@@ -151,20 +194,57 @@ impl WebSocket {
     /// `None`, so a handler that loops on `recv` ends by itself.
     pub async fn recv(&mut self) -> Option<Result<Message>> {
         loop {
-            let next = match &mut self.guard {
-                Some(guard) => tokio::select! {
-                    next = self.inner.next() => next,
-                    _ = stopping(&mut guard.shutdown) => {
-                        let _ = self.inner.close(None).await;
+            let woke = {
+                let shutdown = async {
+                    match &mut self.guard {
+                        Some(guard) => stopping(&mut guard.shutdown).await,
+                        None => std::future::pending().await,
+                    }
+                };
+                let ping_due = async {
+                    match &mut self.keep_alive {
+                        Some((period, interval)) => {
+                            interval.tick().await;
+                            *period
+                        }
+                        None => std::future::pending().await,
+                    }
+                };
+                tokio::select! {
+                    next = self.inner.next() => Woke::Frame(next),
+                    _ = shutdown => Woke::Shutdown,
+                    period = ping_due => Woke::PingDue(period),
+                }
+            };
+            let next = match woke {
+                Woke::Frame(next) => next,
+                Woke::Shutdown => {
+                    self.say_goodbye().await;
+                    return None;
+                }
+                Woke::PingDue(period) => {
+                    // Nothing for two intervals, not even the answer to
+                    // the last ping: the client is gone.
+                    let silent = self.last_heard.elapsed() >= period * 2;
+                    let ping = self.inner.send(Raw::Ping(Bytes::new()));
+                    if silent || !matches!(tokio::time::timeout(period, ping).await, Ok(Ok(()))) {
+                        self.say_goodbye().await;
                         return None;
                     }
-                },
-                None => self.inner.next().await,
+                    continue;
+                }
             };
+            self.last_heard = tokio::time::Instant::now();
             return match next? {
                 Ok(Raw::Text(text)) => Some(Ok(Message::Text(text.as_str().to_owned()))),
                 Ok(Raw::Binary(bytes)) => Some(Ok(Message::Binary(bytes))),
-                Ok(Raw::Close(_)) => None,
+                Ok(Raw::Close(_)) => {
+                    // The reply is queued by the library; see it out, so
+                    // the client gets a clean close and not a dropped
+                    // connection.
+                    let _ = tokio::time::timeout(GOODBYE, self.inner.flush()).await;
+                    None
+                }
                 // Pings are answered by the library; nothing to hand over.
                 Ok(_) => continue,
                 Err(e) => Some(Err(
@@ -172,6 +252,11 @@ impl WebSocket {
                 )),
             };
         }
+    }
+
+    /// Close, without waiting long for a client that is not listening.
+    async fn say_goodbye(&mut self) {
+        let _ = tokio::time::timeout(GOODBYE, self.inner.close(None)).await;
     }
 
     /// Send one message. Fails once the peer is gone.
@@ -188,7 +273,7 @@ impl WebSocket {
 
     /// Say goodbye and close. Dropping the socket closes it too, less politely.
     pub async fn close(mut self) {
-        let _ = self.inner.close(None).await;
+        self.say_goodbye().await;
     }
 }
 
@@ -277,13 +362,33 @@ where
                 let mut config = WebSocketConfig::default();
                 config.max_message_size = Some(options.max_message_bytes);
                 config.max_frame_size = Some(options.max_message_bytes);
+                // The library's defaults are a 128 KiB read buffer for
+                // every socket, open or idle, and no limit on what may
+                // queue up for a client that sends but never reads.
+                config.read_buffer_size = 16 * 1024;
+                config.write_buffer_size = 16 * 1024;
+                config.max_write_buffer_size = options
+                    .max_send_bytes
+                    .unwrap_or((options.max_message_bytes * 2).max(4 * 1024 * 1024))
+                    .max(config.write_buffer_size + 1);
                 let inner = WebSocketStream::from_raw_socket(
                     TokioIo::new(upgraded),
                     Role::Server,
                     Some(config),
                 )
                 .await;
-                handler(WebSocket { inner, guard }).await;
+                let keep_alive = options.keep_alive.map(|period| {
+                    let period = period.max(Duration::from_millis(1));
+                    let start = tokio::time::Instant::now() + period;
+                    (period, tokio::time::interval_at(start, period))
+                });
+                let socket = WebSocket {
+                    inner,
+                    guard,
+                    keep_alive,
+                    last_heard: tokio::time::Instant::now(),
+                };
+                handler(socket).await;
             }
             Err(e) => tracing::debug!(error = %e, "websocket upgrade failed"),
         }

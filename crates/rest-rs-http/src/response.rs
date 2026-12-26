@@ -108,7 +108,22 @@ impl Response {
     /// An invalid location (one with a line break, say) becomes a `500`
     /// instead of a malformed header.
     fn with_location(self, location: &str) -> Self {
-        match HeaderValue::from_str(location) {
+        // A header is ASCII: other characters travel percent-encoded, as
+        // a browser would have sent them.
+        let location: std::borrow::Cow<'_, str> = if location.is_ascii() {
+            location.into()
+        } else {
+            let mut encoded = String::with_capacity(location.len() + 16);
+            for byte in location.bytes() {
+                if byte.is_ascii() {
+                    encoded.push(byte as char);
+                } else {
+                    encoded.push_str(&format!("%{byte:02X}"));
+                }
+            }
+            encoded.into()
+        };
+        match HeaderValue::from_str(&location) {
             Ok(value) => self.with_header(header::LOCATION, value),
             Err(_) => Error::internal("invalid redirect location").into_response(),
         }

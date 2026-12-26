@@ -55,9 +55,143 @@ pub struct Server {
     shutdown_grace: Duration,
     body_read_timeout: Duration,
     write_timeout: Duration,
+    idle_timeout: Duration,
     max_connections: Option<usize>,
     #[cfg(feature = "tls")]
     tls: Option<crate::tls::TlsConfig>,
+}
+
+/// What one connection is doing, so that it can be closed when it does
+/// nothing: HTTP/2 multiplexes requests, so the socket-level timeouts
+/// cannot see one stalled response or a connection that never asks for
+/// anything.
+struct Activity {
+    started: tokio::time::Instant,
+    /// Requests being handled plus response bodies not yet sent in full.
+    open: std::sync::atomic::AtomicUsize,
+    /// When `open` last changed, in milliseconds after `started`.
+    changed: std::sync::atomic::AtomicU64,
+    /// Buffered HTTP/2 bodies in flight: for each, when it last made
+    /// progress (milliseconds after `started`), or `u64::MAX` once done.
+    bodies: std::sync::Mutex<Vec<Arc<std::sync::atomic::AtomicU64>>>,
+    /// An HTTP/1 request was seen. Between such requests the connection is
+    /// timed by `header_read_timeout`, and while one is answered by
+    /// `write_timeout`, so the idle rule is left to HTTP/2.
+    http1: std::sync::atomic::AtomicBool,
+}
+
+impl Activity {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            started: tokio::time::Instant::now(),
+            open: Default::default(),
+            changed: Default::default(),
+            bodies: Default::default(),
+            http1: Default::default(),
+        })
+    }
+
+    fn now(&self) -> u64 {
+        self.started.elapsed().as_millis() as u64
+    }
+
+    /// Counts as open until the returned value is dropped.
+    fn open(self: &Arc<Self>) -> Open {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.open.fetch_add(1, Relaxed);
+        self.changed.store(self.now(), Relaxed);
+        Open(self.clone())
+    }
+
+    /// Why the connection should be closed, if it should.
+    fn verdict(&self, write_timeout: Duration, idle_timeout: Duration) -> Option<&'static str> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let now = self.now();
+        let mut bodies = self
+            .bodies
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        bodies.retain(|body| body.load(Relaxed) != u64::MAX);
+        let limit = write_timeout.as_millis() as u64;
+        if bodies
+            .iter()
+            .any(|body| now.saturating_sub(body.load(Relaxed)) >= limit)
+        {
+            return Some("the client stopped reading a response");
+        }
+        let idle = now.saturating_sub(self.changed.load(Relaxed));
+        if !self.http1.load(Relaxed)
+            && self.open.load(Relaxed) == 0
+            && idle >= idle_timeout.as_millis() as u64
+        {
+            return Some("the connection was idle");
+        }
+        None
+    }
+}
+
+struct Open(Arc<Activity>);
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.0.open.fetch_sub(1, Relaxed);
+        self.0.changed.store(self.0.now(), Relaxed);
+    }
+}
+
+/// A buffered HTTP/2 response, handed over in pieces so that it shows
+/// whether the client is taking it: with flow control a client can leave
+/// a whole response waiting in memory without the socket ever filling up.
+struct Chunks {
+    bytes: bytes::Bytes,
+    activity: Arc<Activity>,
+    progress: Arc<std::sync::atomic::AtomicU64>,
+    _open: Open,
+}
+
+impl Chunks {
+    const SIZE: usize = 64 * 1024;
+
+    fn new(bytes: bytes::Bytes, activity: &Arc<Activity>) -> Self {
+        let progress = Arc::new(std::sync::atomic::AtomicU64::new(activity.now()));
+        activity
+            .bodies
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(progress.clone());
+        Self {
+            bytes,
+            activity: activity.clone(),
+            progress,
+            _open: activity.open(),
+        }
+    }
+}
+
+impl Drop for Chunks {
+    fn drop(&mut self) {
+        self.progress
+            .store(u64::MAX, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl futures_util::Stream for Chunks {
+    type Item = crate::Result<bytes::Bytes>;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.bytes.is_empty() {
+            self.progress.store(u64::MAX, Relaxed);
+            return std::task::Poll::Ready(None);
+        }
+        self.progress.store(self.activity.now(), Relaxed);
+        let size = self.bytes.len().min(Self::SIZE);
+        std::task::Poll::Ready(Some(Ok(self.bytes.split_to(size))))
+    }
 }
 
 /// A response stream that is given up on when nobody takes its chunks.
@@ -253,11 +387,17 @@ pub(crate) struct ConnectionGuard {
 /// closed, so silent peers cannot hold connections forever.
 const HTTP2_KEEP_ALIVE: Duration = Duration::from_secs(20);
 
+/// How many requests one HTTP/2 connection may have in progress at once.
+const HTTP2_MAX_STREAMS: u32 = 200;
+/// How much response data may wait in memory for each HTTP/2 stream.
+const HTTP2_SEND_BUFFER: usize = 256 * 1024;
+
 impl Server {
     pub fn new(app: App) -> Self {
         Self {
             app,
             header_read_timeout: Duration::from_secs(10),
+            idle_timeout: Duration::from_secs(60),
             shutdown_grace: Duration::from_secs(30),
             body_read_timeout: Duration::from_secs(30),
             write_timeout: Duration::from_secs(60),
@@ -293,6 +433,16 @@ impl Server {
     /// streams on the connection keep going.
     pub fn write_timeout(mut self, timeout: Duration) -> Self {
         self.write_timeout = timeout;
+        self
+    }
+
+    /// How long a connection may stay open with no request in progress
+    /// (default 60s). This is what closes an HTTP/2 connection that asks
+    /// for nothing; an HTTP/1 connection between requests is closed
+    /// sooner, by [`Server::header_read_timeout`]. Open streams and
+    /// WebSockets are not idle.
+    pub fn idle_timeout(mut self, timeout: Duration) -> Self {
+        self.idle_timeout = timeout;
         self
     }
 
@@ -344,7 +494,11 @@ impl Server {
             .http2()
             .timer(TokioTimer::new())
             .keep_alive_interval(Some(HTTP2_KEEP_ALIVE))
-            .keep_alive_timeout(HTTP2_KEEP_ALIVE);
+            .keep_alive_timeout(HTTP2_KEEP_ALIVE)
+            // Stated, so that a change of the library's defaults cannot
+            // raise what one connection may hold.
+            .max_concurrent_streams(HTTP2_MAX_STREAMS)
+            .max_send_buf_size(HTTP2_SEND_BUFFER);
 
         let graceful = GracefulShutdown::new();
         let (shutdown_notice, shutdown_watch) = tokio::sync::watch::channel(false);
@@ -389,6 +543,7 @@ impl Server {
                 remote_addr,
                 body_read_timeout: self.body_read_timeout,
                 write_timeout: self.write_timeout,
+                idle_timeout: self.idle_timeout,
                 guard: ConnectionGuard {
                     slot,
                     shutdown: shutdown_watch.clone(),
@@ -445,6 +600,7 @@ struct ConnectionContext {
     remote_addr: SocketAddr,
     body_read_timeout: Duration,
     write_timeout: Duration,
+    idle_timeout: Duration,
     guard: ConnectionGuard,
 }
 
@@ -462,28 +618,54 @@ async fn serve_connection<IO>(
         remote_addr,
         body_read_timeout,
         write_timeout,
+        idle_timeout,
         guard,
     } = context;
     let stream = WriteTimeout::new(stream, write_timeout);
+    let activity = Activity::new();
+    let seen = activity.clone();
     let service = service_fn(move |mut req: hyper::Request<Incoming>| {
         let app = app.clone();
+        let activity = seen.clone();
         req.extensions_mut().insert(guard.clone());
         async move {
+            let in_progress = activity.open();
+            let multiplexed = req.version() == http::Version::HTTP_2;
+            if !multiplexed {
+                activity
+                    .http1
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             let request = Request::from_hyper(req, app.body_limit, Some(remote_addr))
                 .with_body_read_timeout(body_read_timeout);
             let response = app.handle(request).await;
-            let body = match response.stream {
+            let mut response = response;
+            if multiplexed && response.stream.is_none() && !response.body.is_empty() {
+                // Sent as a stream below, so the length has to be stated.
+                response
+                    .headers
+                    .entry(http::header::CONTENT_LENGTH)
+                    .or_insert_with(|| http::HeaderValue::from(response.body.len()));
+            }
+            let stream: Option<crate::response::BodyStream> = match response.stream {
+                Some(stream) => Some(Box::pin(Watched::new(stream, write_timeout))),
+                None if multiplexed && !response.body.is_empty() => {
+                    Some(Box::pin(Chunks::new(response.body.clone(), &activity)))
+                }
+                None => None,
+            };
+            let body = match stream {
                 None => Either::Left(Full::new(response.body)),
-                Some(stream) => Either::Right(StreamBody::new(
-                    Watched::new(stream, write_timeout).map(|chunk| {
-                        // A failed stream aborts the connection so the client
-                        // can tell the body is incomplete.
-                        chunk.map(Frame::data).map_err(|e| {
-                            tracing::error!(error = ?e, "response stream failed");
-                            StreamError
-                        })
-                    }),
-                )),
+                Some(stream) => Either::Right(StreamBody::new(stream.map(move |chunk| {
+                    // The connection is not idle while a body is open.
+                    let _ = &in_progress;
+                    // A failed stream aborts the connection so the client
+                    // can tell the body is incomplete.
+                    chunk.map(Frame::data).map_err(|e| {
+                        tracing::error!(error = ?e, "response stream failed");
+                        StreamError
+                    })
+                }))),
             };
             let mut out = hyper::Response::new(body);
             *out.status_mut() = response.status;
@@ -496,8 +678,26 @@ async fn serve_connection<IO>(
     let connection = builder
         .serve_connection_with_upgrades(TokioIo::new(stream), service)
         .into_owned();
-    if let Err(e) = watcher.watch(connection).await {
-        tracing::debug!(error = %e, "connection closed with error");
+    let connection = watcher.watch(connection);
+    tokio::pin!(connection);
+    let mut check =
+        tokio::time::interval((write_timeout.min(idle_timeout) / 4).max(Duration::from_millis(10)));
+    check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            closed = &mut connection => {
+                if let Err(e) = closed {
+                    tracing::debug!(error = %e, "connection closed with error");
+                }
+                return;
+            }
+            _ = check.tick() => {
+                if let Some(reason) = activity.verdict(write_timeout, idle_timeout) {
+                    tracing::debug!(reason, "closing the connection");
+                    return;
+                }
+            }
+        }
     }
 }
 

@@ -42,26 +42,21 @@ pub fn dir(
             let path = resolve(&root, &requested).ok_or_else(not_found)?;
 
             // Symlinks must not lead outside the root.
-            let real_root = tokio::fs::canonicalize(&root)
-                .await
-                .map_err(|_| not_found())?;
-            let mut real = tokio::fs::canonicalize(&path)
-                .await
-                .map_err(|_| not_found())?;
-            if !real.starts_with(&real_root) {
+            let real_root = tokio::fs::canonicalize(&root).await.map_err(unreadable)?;
+            let mut real = tokio::fs::canonicalize(&path).await.map_err(unreadable)?;
+            // A link inside the root may point at a hidden file in it.
+            if !real.starts_with(&real_root) || is_hidden(&real, &real_root) {
                 return Err(not_found());
             }
             if tokio::fs::metadata(&real)
                 .await
-                .map_err(|_| not_found())?
+                .map_err(unreadable)?
                 .is_dir()
             {
                 real.push("index.html");
                 // The index itself may be a symlink: check it like any other file.
-                real = tokio::fs::canonicalize(&real)
-                    .await
-                    .map_err(|_| not_found())?;
-                if !real.starts_with(&real_root) {
+                real = tokio::fs::canonicalize(&real).await.map_err(unreadable)?;
+                if !real.starts_with(&real_root) || is_hidden(&real, &real_root) {
                     return Err(not_found());
                 }
             }
@@ -91,8 +86,8 @@ pub async fn send(req: &Request, path: impl AsRef<Path>) -> Result<Response> {
 }
 
 async fn respond(req: Option<&Request>, path: &Path) -> Result<Response> {
-    let mut file = tokio::fs::File::open(path).await.map_err(|_| not_found())?;
-    let metadata = file.metadata().await.map_err(|_| not_found())?;
+    let mut file = tokio::fs::File::open(path).await.map_err(unreadable)?;
+    let metadata = file.metadata().await.map_err(unreadable)?;
     if !metadata.is_file() {
         return Err(not_found());
     }
@@ -292,6 +287,32 @@ fn parse_range(header: &str, size: u64) -> Range {
 
 fn not_found() -> Error {
     Error::not_found("file not found")
+}
+
+/// A file that is not there (or not ours to read) is a `404`. Anything
+/// else is the server's trouble, such as running out of file descriptors:
+/// saying "not found" then would be wrong, and caches would remember it.
+fn unreadable(error: std::io::Error) -> Error {
+    use std::io::ErrorKind;
+    match error.kind() {
+        ErrorKind::NotFound
+        | ErrorKind::PermissionDenied
+        | ErrorKind::NotADirectory
+        | ErrorKind::IsADirectory
+        | ErrorKind::InvalidInput => not_found(),
+        // A name too long for the file system (`InvalidFilename` in newer Rust).
+        _ if error.raw_os_error() == Some(36) => not_found(),
+        _ => Error::unavailable("the file cannot be read right now").with_detail(error.to_string()),
+    }
+}
+
+/// Whether a path inside the root passes through a hidden file or folder.
+fn is_hidden(real: &Path, real_root: &Path) -> bool {
+    real.strip_prefix(real_root).is_ok_and(|inside| {
+        inside
+            .components()
+            .any(|part| part.as_os_str().to_string_lossy().starts_with('.'))
+    })
 }
 
 /// Join a client-supplied path onto `root`, refusing anything that could

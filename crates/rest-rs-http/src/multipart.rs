@@ -46,7 +46,7 @@ pub struct Field {
 /// Carries the "too large" signal through the parser.
 #[derive(Debug)]
 struct StreamFailed {
-    too_large: bool,
+    status: StatusCode,
 }
 
 impl std::fmt::Display for StreamFailed {
@@ -62,11 +62,7 @@ impl Multipart {
         body: impl Stream<Item = Result<Bytes>> + Send + 'static,
         boundary: String,
     ) -> Self {
-        let body = body.map(|chunk| {
-            chunk.map_err(|e| StreamFailed {
-                too_large: e.status() == StatusCode::PAYLOAD_TOO_LARGE,
-            })
-        });
+        let body = body.map(|chunk| chunk.map_err(|e| StreamFailed { status: e.status() }));
         Self {
             inner: multer::Multipart::new(body, boundary),
         }
@@ -122,11 +118,18 @@ impl Field {
 
 fn convert(error: multer::Error) -> Error {
     if let multer::Error::StreamReadFailed(source) = &error {
-        if source
+        // Too large, or too slow: say so, as for any other body.
+        match source
             .downcast_ref::<StreamFailed>()
-            .is_some_and(|failed| failed.too_large)
+            .map(|failed| failed.status)
         {
-            return Error::new(StatusCode::PAYLOAD_TOO_LARGE, "request body too large");
+            Some(StatusCode::PAYLOAD_TOO_LARGE) => {
+                return Error::new(StatusCode::PAYLOAD_TOO_LARGE, "request body too large");
+            }
+            Some(StatusCode::REQUEST_TIMEOUT) => {
+                return Error::new(StatusCode::REQUEST_TIMEOUT, "request body timed out");
+            }
+            _ => {}
         }
     }
     Error::bad_request("invalid multipart body").with_detail(error.to_string())

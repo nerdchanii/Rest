@@ -6,6 +6,16 @@ All notable changes are listed here. Versions follow [semantic versioning](https
 
 ### Shipping readiness
 
+Found by sending hostile traffic to a running server (malformed HTTP/1 and HTTP/2, slow clients, floods, traversal, shutdown under load):
+
+- Fixed: a WebSocket client that sent pings without reading made the server queue replies without limit. Outgoing data is bounded (`Options::max_send_bytes`).
+- Fixed: an HTTP/2 client that never opened its window kept buffered responses in memory for as long as it liked. Such a connection is closed after `write_timeout`.
+- Fixed: an HTTP/2 connection that asked for nothing stayed open for ever. `Server::idle_timeout` (60s).
+- Fixed: a handler's panic skipped every middleware, so it was missing from metrics and logs and had no request id. It is now a `500` where it happens.
+- Fixed: idle WebSockets were never checked and held 128 KiB each. `Options::keep_alive` (30s) pings and closes silent sockets; buffers are 16 KiB.
+- Fixed: `HEAD` did not match `GET` under compression; a closing WebSocket client got no close reply; a stalled multipart upload was a `400`, not `408`; a link to a hidden file inside the served directory was served; `x-forwarded-for` entries with a port counted as separate clients; a redirect to a non-ASCII address was a `500`; a compressed request body got a confusing `400` (now `415`); a file that could not be opened for lack of descriptors was a `404` (now `503`).
+- Held up: request smuggling shapes, header and body limits, slow-client timeouts, path traversal, rapid reset and other HTTP/2 floods, multipart and JSON bombs, graceful shutdown, a 150 s soak without growth.
+
 - Added: guards and interceptors with arguments, written in place: `#[guard(AuthGuard, Roles(&["admin"]))]`.
 - Added: `Page<T>` and `PageQuery` for paged lists.
 - Added: OpenAPI documents the expected failures per route (`400`, `401`, `403`, `422`), `tag = ".."` on a controller, and `#[hidden]` routes. The default tag drops the `Controller` suffix.

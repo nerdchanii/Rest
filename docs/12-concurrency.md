@@ -103,7 +103,8 @@ Application::create::<AppModule>()
 | `middleware::concurrency_limit(n)` | 즉시 `503` + `retry-after: 1` | 제한 없음 |
 | `Server::max_connections(n)` | 새 연결이 OS 대기열에서 기다림 | 제한 없음 |
 | `middleware::timeout(d)` | 응답을 만들 때까지의 시간. 넘으면 `503`. 스트리밍 본문은 포함하지 않음 | 제한 없음 |
-| `Server::write_timeout(d)` | 클라이언트가 응답을 받지 않으면 연결 종료. HTTP/2는 스트림 단위로도 적용 | 60초 |
+| `Server::write_timeout(d)` | 클라이언트가 응답을 받지 않으면 연결 종료. HTTP/2는 응답 하나만 멈춰도 그 연결을 종료 | 60초 |
+| `Server::idle_timeout(d)` | 진행 중인 요청이 없는 HTTP/2 연결 종료. 열린 스트림·WebSocket은 해당 없음 | 60초 |
 | `middleware::rate_limit(..)` | 클라이언트별 `429` | 제한 없음 |
 | `Router::body_limit(bytes)` | `413` | 2 MiB |
 | `Server::body_read_timeout(d)` | 본문 전송이 멈추면 `408` | 30초 |
@@ -114,6 +115,10 @@ Application::create::<AppModule>()
 - 초과 요청을 빨리 거절해야 받아들인 요청이 빠르게 유지됩니다.
 - `concurrency_limit`은 스트리밍 응답을 헤더가 나갈 때까지만 셉니다. 열려 있는 SSE 연결 수는 `max_connections`로 제한합니다.
 - `max_connections`는 파일 디스크립터 한도(`ulimit -n`)보다 작게 잡습니다. 열려 있는 WebSocket도 연결 수에 포함됩니다.
+- **운영에서는 `max_connections`를 설정합니다.** 기본값은 제한 없음이라, 연결이 한도까지 차면 타임아웃으로 정리될 때까지 새 연결과 파일 열기가 실패합니다(정적 파일은 그동안 `503`).
+- HTTP/2 연결 하나는 동시에 요청 200개까지 처리합니다.
+- 핸들러의 패닉은 그 자리에서 `500` 응답이 됩니다. 로그·메트릭·헤더 미들웨어는 평소처럼 그 응답을 봅니다.
+- 종료할 때 열려 있는 SSE·스트림이 있으면 유예 시간(`shutdown_grace`, 30초)을 다 씁니다. 배포를 빨리 끝내려면 유예 시간을 줄입니다.
 - 응답 없는 HTTP/2 연결은 ping에 20초 안에 답하지 않으면 닫힙니다.
 - `rate_limit`은 IPv6 클라이언트를 `/64` 단위로 묶어 셉니다. 추적하는 클라이언트 수에는 상한(20만)이 있습니다.
 

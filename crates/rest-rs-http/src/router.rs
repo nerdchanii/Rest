@@ -152,7 +152,7 @@ impl Router {
     {
         let handler: BoxHandler = Arc::new(move |req| {
             let future = handler(req);
-            Box::pin(async move { future.await.into_response() })
+            Box::pin(recovering(async move { future.await.into_response() }))
         });
         self.routes.push(Route {
             method,
@@ -221,7 +221,7 @@ impl Router {
     {
         self.fallback = Some(Arc::new(move |req| {
             let response = handler(req);
-            Box::pin(async move { response.await.into_response() })
+            Box::pin(recovering(async move { response.await.into_response() }))
         }));
         self
     }
@@ -366,12 +366,7 @@ impl RouteTable {
 
         if let Some(((handler, pattern), params)) = found {
             req.set_route(pattern, params);
-            let response = handler(req);
-            return if is_head {
-                Box::pin(async move { without_body(response.await) })
-            } else {
-                response
-            };
+            return handler(req);
         }
 
         let allowed: Vec<&str> = self
@@ -382,12 +377,7 @@ impl RouteTable {
             .collect();
         let response = if allowed.is_empty() {
             if let Some(fallback) = &self.fallback {
-                let response = fallback(req);
-                return if is_head {
-                    Box::pin(async move { without_body(response.await) })
-                } else {
-                    response
-                };
+                return fallback(req);
             }
             Error::not_found("route not found").into_response()
         } else {
@@ -427,18 +417,40 @@ impl App {
     pub async fn handle(&self, mut req: Request) -> Response {
         // Requests built by hand get the application's limit too.
         req.set_body_limit(self.body_limit);
-        match AssertUnwindSafe((self.handler)(req)).catch_unwind().await {
+        let is_head = req.method == Method::HEAD;
+        // Handlers recover from their own panics; this catches one in a
+        // middleware.
+        let response = match AssertUnwindSafe((self.handler)(req)).catch_unwind().await {
             Ok(response) => response,
-            Err(panic) => {
-                let message = panic
-                    .downcast_ref::<&str>()
-                    .map(|message| message.to_string())
-                    .or_else(|| panic.downcast_ref::<String>().cloned())
-                    .unwrap_or_else(|| "unknown panic".to_owned());
-                Error::internal(format!("handler panicked: {message}")).into_response()
-            }
+            Err(panic) => panic_response(panic),
+        };
+        // Last of all, so that `HEAD` gets the headers `GET` would have
+        // been sent, whatever the middleware did to the response.
+        if is_head {
+            without_body(response)
+        } else {
+            response
         }
     }
+}
+
+/// Run a handler so that its panic becomes a `500` response where it
+/// happened: the middleware around it (logging, metrics, headers) then
+/// see that response like any other.
+async fn recovering(handler: impl Future<Output = Response>) -> Response {
+    match AssertUnwindSafe(handler).catch_unwind().await {
+        Ok(response) => response,
+        Err(panic) => panic_response(panic),
+    }
+}
+
+fn panic_response(panic: Box<dyn std::any::Any + Send>) -> Response {
+    let message = panic
+        .downcast_ref::<&str>()
+        .map(|message| message.to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown panic".to_owned());
+    Error::internal(format!("handler panicked: {message}")).into_response()
 }
 
 fn trim_trailing_slash(path: &str) -> &str {

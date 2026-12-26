@@ -453,3 +453,149 @@ async fn applications_define_their_own_histograms() {
     assert!(!text.contains("Clash."), "{text}");
     assert_eq!(text.matches("# TYPE upload_bytes").count(), 1);
 }
+
+// --- found by sending hostile traffic to a running server ----------------
+
+/// A handler's panic becomes a `500` where it happens, so the middleware
+/// around it still do their work: it is counted, and it gets its headers.
+#[tokio::test]
+async fn a_panicking_handler_is_still_seen_by_the_middleware() {
+    use rest_rs_http::metrics::Metrics;
+    use rest_rs_http::middleware::request_id;
+
+    let metrics = Metrics::new();
+    let app = Router::new()
+        .middleware(metrics.middleware())
+        .middleware(request_id)
+        .get("/boom", |_req: Request| async {
+            if true {
+                panic!("secret detail");
+            }
+            "unreachable"
+        })
+        .build()
+        .unwrap();
+    let res = app.handle(Request::get("/boom")).await;
+    assert_eq!(res.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(res.headers.contains_key("x-request-id"));
+    assert!(!res.body_text().contains("secret"));
+    let rendered = metrics.render();
+    assert!(
+        rendered
+            .lines()
+            .any(|line| line.contains("/boom") && line.contains("500")),
+        "{rendered}"
+    );
+}
+
+/// `HEAD` must describe what `GET` sends, compression included.
+#[tokio::test]
+async fn head_reports_the_compressed_response_that_get_sends() {
+    let app = Router::new()
+        .middleware(compression)
+        .get("/big", |_req: Request| async {
+            Json(vec!["the same words again and again"; 2000])
+        })
+        .build()
+        .unwrap();
+    let ask =
+        |method| app.handle(Request::new(method, "/big").with_header("accept-encoding", "gzip"));
+    let get = ask(rest_rs_http::Method::GET).await;
+    let head = ask(rest_rs_http::Method::HEAD).await;
+    assert_eq!(get.headers["content-encoding"], "gzip");
+    for name in ["content-encoding", "vary", "content-type"] {
+        assert_eq!(head.headers.get(name), get.headers.get(name), "{name}");
+    }
+    // The server adds the length to `GET` when it sends the body.
+    assert_eq!(
+        head.headers["content-length"].to_str().unwrap(),
+        get.body.len().to_string()
+    );
+    assert!(head.body.is_empty());
+}
+
+/// A link inside the served directory must not reach a hidden file in it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_to_a_hidden_file_is_not_served() {
+    let dir = TempDir::new("hidden-link");
+    std::fs::create_dir_all(dir.0.join(".git")).unwrap();
+    std::fs::write(dir.0.join(".env"), "PASSWORD=1").unwrap();
+    std::fs::write(dir.0.join(".git/config"), "token").unwrap();
+    std::fs::write(dir.0.join("page.txt"), "public").unwrap();
+    std::os::unix::fs::symlink(dir.0.join(".env"), dir.0.join("alias.txt")).unwrap();
+    std::os::unix::fs::symlink(dir.0.join(".git"), dir.0.join("repo")).unwrap();
+    std::os::unix::fs::symlink(dir.0.join("page.txt"), dir.0.join("copy.txt")).unwrap();
+
+    let app = Router::new()
+        .get("/assets/{*path}", files::dir(&dir.0))
+        .build()
+        .unwrap();
+    for hidden in ["/assets/alias.txt", "/assets/repo/config", "/assets/.env"] {
+        let res = app.handle(Request::get(hidden)).await;
+        assert_eq!(res.status, StatusCode::NOT_FOUND, "{hidden}");
+    }
+    let res = app.handle(Request::get("/assets/copy.txt")).await;
+    assert_eq!(res.into_bytes().await.unwrap(), "public");
+}
+
+/// A proxy that writes the client's port must not turn one client into many.
+#[tokio::test]
+async fn forwarded_addresses_with_ports_are_one_client() {
+    let app = Router::new()
+        .middleware(rate_limit(
+            RateLimit::new(2, Duration::from_secs(60)).behind_proxy(),
+        ))
+        .get("/", |_req: Request| async { "ok" })
+        .build()
+        .unwrap();
+    let mut statuses = Vec::new();
+    for forwarded in [
+        "203.0.113.7:1000",
+        "203.0.113.7:1001",
+        "203.0.113.7",
+        "[2001:db8::1]:1",
+        "[2001:db8::2]:2",
+        "2001:db8::3",
+    ] {
+        let req = Request::get("/").with_header("x-forwarded-for", forwarded);
+        statuses.push(app.handle(req).await.status.as_u16());
+    }
+    // Two per client: the third from the same address (or the same /64) is refused.
+    assert_eq!(statuses, [200, 200, 429, 200, 200, 429]);
+}
+
+#[tokio::test]
+async fn redirects_and_bodies_with_awkward_input() {
+    use rest_rs_http::Response;
+
+    let app = Router::new()
+        .get("/go", |_req: Request| async {
+            Response::redirect("/한글?q=값")
+        })
+        .get("/split", |_req: Request| async {
+            Response::redirect("/a\r\nset-cookie: x=1")
+        })
+        .post("/json", |mut req: Request| async move {
+            let value: serde_json::Value = req.json().await?;
+            Ok::<_, rest_rs_http::Error>(Json(value))
+        })
+        .build()
+        .unwrap();
+
+    let res = app.handle(Request::get("/go")).await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    assert_eq!(res.headers["location"], "/%ED%95%9C%EA%B8%80?q=%EA%B0%92");
+    // A line break is still refused, never sent.
+    let res = app.handle(Request::get("/split")).await;
+    assert_eq!(res.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!res.headers.contains_key("set-cookie"));
+
+    // A compressed body is refused by name, not parsed as broken JSON.
+    let req = Request::post("/json")
+        .with_json(&serde_json::json!({ "a": 1 }))
+        .with_header("content-encoding", "gzip");
+    let res = app.handle(req).await;
+    assert_eq!(res.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert!(res.body_text().contains("content-encoding"));
+}

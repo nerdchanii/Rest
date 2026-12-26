@@ -495,3 +495,103 @@ async fn a_quiet_stream_with_an_attentive_client_is_not_cut() {
     // The body ended properly (the final chunk marker), not by a cut.
     assert!(response.ends_with("0\r\n\r\n"), "{response}");
 }
+
+/// A buffered response is in memory whole. An HTTP/2 client that never
+/// opens its window must not keep it there for as long as it likes.
+#[tokio::test]
+async fn an_http2_client_that_never_takes_a_buffered_response_is_disconnected() {
+    let app = rest_rs_http::Router::new()
+        .get("/big", |_req: Request| async {
+            rest_rs_http::Bytes::from(vec![b'x'; 4 * 1024 * 1024])
+        })
+        .get("/small", |_req: Request| async { "ok" })
+        .build()
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(
+        Server::new(app)
+            .write_timeout(Duration::from_millis(300))
+            .serve(listener, std::future::pending()),
+    );
+
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    let (mut client, connection) = h2::client::Builder::new()
+        .initial_window_size(0)
+        .handshake::<_, bytes::Bytes>(tcp)
+        .await
+        .unwrap();
+    let closed = tokio::spawn(connection);
+    let request = http::Request::get(format!("http://{addr}/big"))
+        .body(())
+        .unwrap();
+    let (response, _) = client.send_request(request, true).unwrap();
+    let _response = response.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), closed)
+        .await
+        .expect("the server must close a connection whose response is never taken")
+        .unwrap()
+        .ok();
+
+    // A client that reads gets the whole body, in pieces.
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    let (mut client, connection) = h2::client::handshake(tcp).await.unwrap();
+    tokio::spawn(connection);
+    let request = http::Request::get(format!("http://{addr}/big"))
+        .body(())
+        .unwrap();
+    let (response, _) = client.send_request(request, true).unwrap();
+    let response = response.await.unwrap();
+    assert_eq!(response.headers()["content-length"], "4194304");
+    let mut body = response.into_body();
+    let mut received = 0;
+    while let Some(chunk) = body.data().await {
+        let chunk = chunk.unwrap();
+        received += chunk.len();
+        body.flow_control().release_capacity(chunk.len()).unwrap();
+    }
+    assert_eq!(received, 4 * 1024 * 1024);
+}
+
+/// An HTTP/2 connection that asks for nothing is closed; one with an open
+/// stream is not idle, however quiet the stream is.
+#[tokio::test]
+async fn idle_http2_connections_are_closed_and_busy_ones_are_not() {
+    let app = rest_rs_http::Router::new()
+        .get("/quiet", |_req: Request| async {
+            rest_rs_http::Response::stream(futures_util::stream::pending::<
+                rest_rs_http::Result<rest_rs_http::Bytes>,
+            >())
+        })
+        .build()
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(
+        Server::new(app)
+            .idle_timeout(Duration::from_millis(200))
+            .serve(listener, std::future::pending()),
+    );
+
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    let (_client, connection) = h2::client::handshake(tcp).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), connection)
+        .await
+        .expect("an idle connection must be closed")
+        .ok();
+
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    let (mut client, connection) = h2::client::handshake(tcp).await.unwrap();
+    let mut closed = tokio::spawn(connection);
+    let request = http::Request::get(format!("http://{addr}/quiet"))
+        .body(())
+        .unwrap();
+    let (response, _) = client.send_request(request, true).unwrap();
+    let _response = response.await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(800), &mut closed)
+            .await
+            .is_err(),
+        "a connection with an open stream is not idle"
+    );
+}

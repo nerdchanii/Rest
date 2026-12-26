@@ -428,6 +428,16 @@ impl Request {
         let is_json = media_type.as_deref().is_some_and(|media_type| {
             media_type == "application/json" || media_type.ends_with("+json")
         });
+        // A compressed body would be read as garbage. Refuse it by name.
+        if self
+            .header("content-encoding")
+            .is_some_and(|encoding| !encoding.trim().eq_ignore_ascii_case("identity"))
+        {
+            return Err(Error::new(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "compressed request bodies are not supported; send the body without `content-encoding`",
+            ));
+        }
         if media_type.is_some() && !is_json {
             return Err(unsupported_media_type());
         }

@@ -250,3 +250,157 @@ async fn an_encrypted_site_refuses_its_own_unencrypted_pages() {
         101
     );
 }
+
+mod robustness {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    /// A server whose socket handler sets `ended` when it returns.
+    async fn start(options: Options, ended: Arc<AtomicBool>) -> SocketAddr {
+        let app = Router::new()
+            .get("/socket", move |mut req: Request| {
+                let (options, ended) = (options.clone(), ended.clone());
+                async move {
+                    ws::upgrade_with(&mut req, options, |mut socket| async move {
+                        while let Some(Ok(_)) = socket.recv().await {}
+                        ended.store(true, Ordering::SeqCst);
+                    })
+                }
+            })
+            .build()
+            .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(
+            Server::new(app)
+                // Shorter than the tests: an open socket is not an idle connection.
+                .idle_timeout(Duration::from_millis(100))
+                .serve(listener, std::future::pending()),
+        );
+        addr
+    }
+
+    /// Shake hands by hand, for a client that then misbehaves.
+    async fn raw_client(addr: SocketAddr) -> TcpStream {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let request = format!(
+            "GET /socket HTTP/1.1\r\nhost: {addr}\r\nconnection: upgrade\r\nupgrade: websocket\r\n\
+             sec-websocket-version: 13\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(stream.read_u8().await.unwrap());
+        }
+        assert!(head.starts_with(b"HTTP/1.1 101"));
+        stream
+    }
+
+    async fn wait_for(flag: &AtomicBool, limit: Duration) -> bool {
+        let set = async {
+            while !flag.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(limit, set).await.is_ok()
+    }
+
+    #[tokio::test]
+    async fn a_client_that_went_silent_is_noticed_and_a_live_one_is_kept() {
+        let ended = Arc::new(AtomicBool::new(false));
+        let options = Options::new().keep_alive(Duration::from_millis(100));
+        let addr = start(options, ended.clone()).await;
+
+        // Answers pings (the client library does, while it is polled).
+        let (mut live, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/socket"))
+            .await
+            .unwrap();
+        let mut pings = 0;
+        let watch = async {
+            while let Some(Ok(message)) = live.next().await {
+                if matches!(message, Client::Ping(_)) {
+                    pings += 1;
+                }
+            }
+        };
+        assert!(
+            tokio::time::timeout(Duration::from_millis(700), watch)
+                .await
+                .is_err(),
+            "a client that answers pings stays connected"
+        );
+        assert!(pings >= 3, "the server pings: {pings}");
+        assert!(!ended.load(Ordering::SeqCst));
+        drop(live);
+        assert!(wait_for(&ended, Duration::from_secs(2)).await);
+
+        // Connected, but never answers anything.
+        ended.store(false, Ordering::SeqCst);
+        let silent = raw_client(addr).await;
+        assert!(
+            wait_for(&ended, Duration::from_secs(3)).await,
+            "a silent client must be given up on"
+        );
+        drop(silent);
+    }
+
+    /// Resident memory of this process (the server runs in it), in bytes.
+    #[cfg(target_os = "linux")]
+    fn resident_bytes() -> usize {
+        let statm = std::fs::read_to_string("/proc/self/statm").unwrap();
+        let pages: usize = statm.split(' ').nth(1).unwrap().parse().unwrap();
+        pages * 4096
+    }
+
+    /// Every ping is owed a pong. From a client that never reads, the
+    /// replies must be dropped, not queued without limit.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_flood_of_pings_from_a_client_that_never_reads_does_not_fill_memory() {
+        let ended = Arc::new(AtomicBool::new(false));
+        let options = Options::new().max_send_bytes(64 * 1024).no_keep_alive();
+        let addr = start(options, ended.clone()).await;
+        let mut client = raw_client(addr).await;
+
+        // A masked ping with a 125-byte payload; the mask is all zeroes.
+        let mut ping = vec![0x89, 0x80 | 125, 0, 0, 0, 0];
+        ping.extend([b'p'; 125]);
+        let batch = ping.repeat(512);
+        let before = resident_bytes();
+        let mut sent = 0;
+        // About 130 MiB of pings, each owed a reply of the same size.
+        for _ in 0..2048 {
+            if client.write_all(&batch).await.is_err() {
+                break;
+            }
+            sent += batch.len();
+        }
+        let grown = resident_bytes().saturating_sub(before);
+        assert!(
+            grown < 48 * 1024 * 1024,
+            "{} MiB of pings grew memory by {} MiB",
+            sent / (1024 * 1024),
+            grown / (1024 * 1024)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_closing_client_is_answered_before_the_connection_drops() {
+        let ended = Arc::new(AtomicBool::new(false));
+        let addr = start(Options::new(), ended.clone()).await;
+        let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/socket"))
+            .await
+            .unwrap();
+        client.close(None).await.unwrap();
+        assert!(
+            matches!(client.next().await, Some(Ok(Client::Close(_)))),
+            "the server acknowledges the close"
+        );
+        assert!(wait_for(&ended, Duration::from_secs(2)).await);
+    }
+}

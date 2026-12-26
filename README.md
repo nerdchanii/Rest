@@ -233,5 +233,6 @@ rest-rs = { git = "https://github.com/nerdchanii/Rest", features = ["auth", "sql
 - 분산 추적 연동
 - CLI의 가드·리포지토리 생성기, 문서 사이트
 - 인증서 자동 갱신, mTLS
-- OpenAPI의 에러 상태 코드별 응답
+- sqlx 0.9 지원 (현재 0.8. 0.9는 Rust 1.94가 필요해 최소 지원 버전 1.85와 맞지 않습니다)
+- 모든 라우트에 적용되는 전역 가드 (미들웨어로 대신합니다)
 - crates.io 게시

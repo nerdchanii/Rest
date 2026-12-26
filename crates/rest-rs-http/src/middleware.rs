@@ -362,7 +362,15 @@ impl RateLimit {
             if last.is_empty() {
                 return None;
             }
-            Some(last.parse().map_or_else(|_| last.to_owned(), client_key))
+            // Some proxies add the port: `203.0.113.7:4711`, `[2001:db8::1]:4711`.
+            let ip = last
+                .parse::<std::net::IpAddr>()
+                .or_else(|_| last.parse::<std::net::SocketAddr>().map(|addr| addr.ip()));
+            Some(match ip {
+                Ok(ip) => client_key(ip),
+                // Not an address: still a key, but of a bounded size.
+                Err(_) => last.chars().take(64).collect(),
+            })
         })
     }
 
