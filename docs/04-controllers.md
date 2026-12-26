@@ -99,7 +99,21 @@ impl AdminController {
 
 ## 요청 범위 데이터
 
-가드가 넣고, 핸들러가 `#[ext]`로 받습니다.
+가드가 넣고, 핸들러가 `#[ext]`로 받습니다. 뒤에 실행되는 가드나 인터셉터는 `req.extension::<T>()`(`Option<&T>`) 또는 `req.require::<T>()?`(없으면 `500`)로 읽습니다.
+
+```rust
+impl Guard for AdminGuard {
+    async fn check(&self, req: &mut Request) -> Result<()> {
+        // 앞의 AuthGuard가 넣어 둔 값
+        let user = req.require::<CurrentUser>()?;
+        if !user.is_admin {
+            return Err(Error::forbidden("admins only"));
+        }
+        Ok(())
+    }
+}
+// #[guard(AuthGuard, AdminGuard)]: 적은 순서대로 실행됩니다.
+```
 
 ```rust
 #[derive(Clone)]
@@ -115,3 +129,11 @@ impl Guard for AuthGuard {
     }
 }
 ```
+
+## 알아 둘 것
+
+- 한 타입에 `#[controller]` 블록은 하나입니다. 라우트가 많으면 컨트롤러 타입을 나눕니다.
+- 핸들러에 `#[cfg(...)]`를 붙이면 그 조건에서만 라우트가 등록됩니다.
+- `req.method`, `req.headers`는 필드이고 `req.path()`, `req.query::<T>()`, `req.header("..")`는 메서드입니다. 전체 목록은 [HTTP 코어](10-http-core.md)에 있습니다.
+- `use rest_rs::prelude::*;`에 들어 있는 것: 속성(`module`, `injectable`, `controller`, `around`, `retry`, `transactional`, `async_trait`), 트레이트(`Guard`, `Interceptor`, `Aspect`, `Lifecycle`, `Provide`, `FromRequest`, `Validate`, `Schema`), 타입(`Application`, `Request`, `Response`, `Json`, `Error`, `Result`, `StatusCode`, `Method`, `Next`, `JoinPoint`, `Traced`, `ValidationErrors`), 함수(`blocking`, `try_blocking`). `#[get]` 같은 라우트 속성과 `#[param]` 같은 인자 속성은 `#[controller]` 블록 안에서만 쓰이므로 가져올 필요가 없습니다.
+- 그 밖의 것은 모듈에서 가져옵니다: `rest_rs::db::Db`, `rest_rs::schedule::Scheduler`, `rest_rs::middleware::*`, `rest_rs::auth::*`, `rest_rs::env`.

@@ -81,12 +81,19 @@ orders.with(&[("plan", "pro")]).inc();   // 라벨
 let queue = metrics.gauge("queue_length", "Jobs waiting.");
 queue.set(12);
 queue.dec();
+
+let report = metrics.histogram("report_duration_seconds", "Time to build a report.");
+report.time(build_report()).await;       // 걸린 시간(초)을 기록하고 결과를 그대로 반환
+report.observe(0.42);                    // 직접 기록
+
+let sizes = metrics.histogram_with_buckets("upload_bytes", "Upload sizes.", &[1e3, 1e4, 1e5, 1e6]);
 ```
 
 - 카운터는 올라가기만 하는 값(주문 수), 게이지는 오르내리는 값(대기열 길이)입니다.
 - 같은 이름으로 다시 요청하면 같은 메트릭을 돌려줍니다. provider 생성자에서 한 번 만들어 필드로 들고 있으면 됩니다.
 - **라벨 값에는 종류가 정해진 값만 씁니다**(요금제, 지역). 사용자 ID 같은 값은 조합마다 메모리에 영원히 남습니다.
-- 히스토그램은 아직 직접 정의할 수 없습니다.
+- 히스토그램은 값의 분포(작업 시간, 크기)입니다. 기본 구간은 5ms~10초이고, 다른 단위면 `histogram_with_buckets`로 구간을 줍니다.
+- 한 이름은 한 종류만 됩니다. 이미 쓰인 이름을 다른 종류로 요청하면 에러 로그를 남기고 출력에서 뺍니다.
 
 ### 아직 없는 것
 
@@ -123,6 +130,8 @@ impl Lifecycle for Jobs {
 #[module(providers(Scheduler, SessionService, Jobs), lifecycle(Jobs))]
 pub struct JobsModule;
 ```
+
+- 작업이 `Ok(())`로 끝나면 에러 타입을 적어 줍니다: `async move { work().await; Ok::<(), Error>(()) }`.
 
 | 동작 | 내용 |
 |---|---|

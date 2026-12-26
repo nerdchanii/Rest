@@ -106,7 +106,7 @@ assert_eq!(res.into_bytes().await.unwrap(), "data: 1\n\ndata: 2\n\n");
 - 스트리밍 응답의 `res.body`와 `body_text()`는 비어 있습니다. `into_bytes()`를 씁니다.
 - 끝나지 않는 스트림을 테스트할 때는 보내는 쪽을 유한하게 만들거나 `tokio::time::timeout`으로 감쌉니다.
 
-## 아직 없는 것
+## 관련 문서
 
-- WebSocket
-- 요청 본문 스트리밍 (요청 본문은 한도 안에서 한 번에 읽습니다)
+- WebSocket: [WebSocket과 TLS](16-websocket-tls.md)
+- 요청 본문 스트리밍(`req.body_stream()`)과 파일 업로드: [업로드](14-uploads.md)

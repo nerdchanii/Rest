@@ -100,7 +100,7 @@ Server::new(app)
 - 종료 시 새 연결은 받지 않고, 진행 중인 요청은 끝까지 처리합니다.
 - HTTP/1.1과 HTTP/2를 지원합니다.
 - 본문 크기 한도는 `content-length`가 있으면 읽기 전에, 없으면(chunked) 읽는 도중에 적용됩니다.
-- TLS는 내장하지 않았습니다. 앞단의 프록시(로드밸런서, nginx 등)에서 처리합니다.
+- TLS는 `tls` 기능의 `Server::tls`로 켜거나, 앞단의 프록시(로드밸런서, nginx 등)에서 처리합니다. ([WebSocket과 TLS](16-websocket-tls.md))
 - 요청 처리 시간 제한은 `middleware::timeout`으로 겁니다.
 
 ## 프레임워크에서 코어 쓰기

@@ -3,7 +3,7 @@
 `auth` 기능(feature)을 켜야 합니다.
 
 ```toml
-rest-rs = { version = "0.1", features = ["auth"] }
+rest-rs = { git = "https://github.com/nerdchanii/Rest", features = ["auth"] }
 ```
 
 | 방식 | 상태 저장 위치 | 맞는 곳 |
@@ -56,7 +56,7 @@ impl Tokens {
 Auth0, Cognito, Keycloak, Google, Supabase처럼 다른 곳에서 발급한 토큰은 `JwtVerifier`로 검증합니다. `jwks` 기능을 켭니다.
 
 ```toml
-rest-rs = { version = "0.1", features = ["jwks"] }
+rest-rs = { git = "https://github.com/nerdchanii/Rest", features = ["jwks"] }
 ```
 
 ```rust
@@ -212,5 +212,5 @@ impl SessionStore for RedisSessionStore {
 }
 ```
 
-- Redis 등의 구현체는 내장하지 않았습니다. 위 트레이트를 구현해 `binds`로 바꿔 끼웁니다.
+- Redis 구현체는 `rest-rs-redis` 크레이트에 있습니다([생태계](20-ecosystem.md)). 다른 저장소는 위 트레이트를 구현해 `binds`로 바꿔 끼웁니다.
 - 세션 쿠키로 인증하면 CSRF 방어가 필요합니다. `SameSite=Lax`와 JSON `content-type` 검사가 기본 방어이고, WebSocket에는 `allow_origins`를 설정합니다.

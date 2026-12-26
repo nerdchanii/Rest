@@ -3,7 +3,7 @@
 둘 다 선택 기능(feature)입니다. 쓰지 않으면 의존성이 추가되지 않습니다.
 
 ```toml
-rest-rs = { version = "0.1", features = ["ws", "tls"] }
+rest-rs = { git = "https://github.com/nerdchanii/Rest", features = ["ws", "tls"] }
 ```
 
 ## WebSocket (`ws`)

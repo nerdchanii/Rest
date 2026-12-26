@@ -29,17 +29,22 @@ async fn create(&self, #[body(validate)] input: CreateUser) -> Result<Json<User>
 
 | 규칙 | 대상 | 의미 |
 |---|---|---|
-| `length(min = a, max = b)` | `String`, `Vec<T>` | 글자 수 / 원소 수 |
+| `length(min = a, max = b)` | `String`, `Vec<T>`, 맵, 집합 | 글자 수 / 원소 수 |
 | `range(min = a, max = b)` | 숫자 | 양 끝 포함 범위 |
 | `not_blank` | `String` | 공백이 아닌 글자가 있음 |
 | `email` | `String` | 이메일 형태 |
-| `nested` | `Validate`인 타입, 그 `Vec` | 안쪽도 검증 |
+| `url` | `String` | `http://` 또는 `https://` 주소 |
+| `each(규칙, ..)` | `Vec<T>` | 원소마다 규칙 적용. 에러 필드는 `tags.2` |
+| `nested` | `Validate`인 타입, 그 `Vec`·`Box`·맵 | 안쪽도 검증 |
 | `custom = path` | 무엇이든 | `fn(&T) -> Result<(), String>` |
 
 - `min`과 `max`는 하나만 적어도 됩니다.
 - `Option<T>` 필드는 값이 있을 때만 검사합니다.
 - 한 필드에 규칙을 여러 개 적을 수 있습니다: `#[validate(not_blank, length(max = 100))]`
-- `email`은 `이름@도메인.최상위` 형태만 확인하는 단순한 검사입니다.
+- `email`과 `url`은 형태만 확인하는 단순한 검사입니다. 공백·제어 문자·`,;<>` 같은 구분 문자는 거부합니다.
+- `range`의 값은 필드와 같은 타입으로 적습니다. `f64` 필드면 `range(min = 0.0, max = 1.0)`입니다.
+- 원소 규칙 예: `#[validate(length(max = 10), each(not_blank, length(max = 30)))] tags: Vec<String>`
+- 에러의 필드 이름은 클라이언트가 보낸 이름입니다. `#[serde(rename_all = "camelCase")]`이면 `userName`으로 나옵니다.
 
 ## 직접 만든 규칙
 
@@ -54,6 +59,8 @@ pub struct Pick {
     pub number: u32,
 }
 ```
+
+- `custom` 함수의 인자는 `&필드타입`입니다. `String` 필드에는 `&str`, `Vec<T>` 필드에는 `&[T]`로 받아도 됩니다(clippy가 권하는 형태). `Option<T>` 필드는 값이 있을 때만 `&T`로 호출됩니다.
 
 ## 실패 응답
 

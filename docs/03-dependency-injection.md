@@ -95,7 +95,7 @@ pub struct DatabaseModule;
 - 둘 다 선택 사항입니다. 필요한 것만 구현합니다.
 - 모듈의 `lifecycle(...)`에 적어야 실행됩니다. 구현만 하고 적지 않으면 실행되지 않습니다.
 - `on_shutdown`은 등록의 역순으로 실행됩니다. 나중에 만들어진 것이 먼저 정리됩니다.
-- `on_shutdown`은 `listen`으로 실행한 앱에서만 실행됩니다. 테스트의 `build()`에서는 실행되지 않습니다.
+- `on_shutdown`은 `listen`으로 실행한 앱에서 실행됩니다. 테스트의 `build()`에서는 실행되지 않으며, 필요하면 `build_with_shutdown()`을 씁니다. ([테스트](09-testing.md))
 
 ## 트레이트 바인딩
 
@@ -123,6 +123,9 @@ impl TodoRepository for InMemoryTodoRepository {
 - 트레이트에는 `Send + Sync`를 붙입니다.
 - `async fn`이 있는 트레이트는 `#[async_trait]`을 트레이트와 `impl` 양쪽에 붙입니다.
 - 바인딩한 구현 타입은 `providers(...)`에 다시 적지 않습니다. 트레이트로만 접근하게 하기 위해서입니다.
+- 구현 타입에 수명 주기 훅이 있으면 `lifecycle(구현타입)`에 적습니다. 바인딩과 같은 인스턴스의 훅이 실행됩니다.
+- **다른 모듈의 provider를 트레이트로 바인딩할 때는 그 타입을 가져옵니다**: `imports(ConfigModule::{AppConfig}), binds(dyn DbSettings => AppConfig)`. 가져온 인스턴스 하나를 그대로 씁니다. 가져오지 않으면 이 모듈이 인스턴스를 따로 하나 더 만듭니다.
+- `imports(...)`의 모듈 경로는 `crate::a::B`, `::other_crate::B` 모두 됩니다.
 
 ## 컴파일 에러 읽기
 

@@ -57,6 +57,105 @@ struct Inner {
     in_flight: AtomicI64,
     /// Metrics the application defines, by name.
     custom: Mutex<BTreeMap<String, Arc<Family>>>,
+    /// Histograms the application defines, by name.
+    histograms: Mutex<BTreeMap<String, Arc<HistogramFamily>>>,
+}
+
+/// One application-defined histogram and its labelled series.
+struct HistogramFamily {
+    help: String,
+    /// Upper bounds, ascending.
+    bounds: Vec<f64>,
+    series: Mutex<BTreeMap<String, Arc<Mutex<Observations>>>>,
+}
+
+#[derive(Default)]
+struct Observations {
+    /// Observations at most each bound (cumulative).
+    buckets: Vec<u64>,
+    count: u64,
+    sum: f64,
+}
+
+impl HistogramFamily {
+    fn series(&self, labels: &Labels) -> Arc<Mutex<Observations>> {
+        self.series
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(render_labels(labels))
+            .or_insert_with(|| {
+                Arc::new(Mutex::new(Observations {
+                    buckets: vec![0; self.bounds.len()],
+                    ..Observations::default()
+                }))
+            })
+            .clone()
+    }
+}
+
+/// A distribution of measured values: job durations, payload sizes.
+///
+/// Cheap to clone. Get one from [`Metrics::histogram`].
+#[derive(Clone)]
+pub struct Histogram {
+    family: Arc<HistogramFamily>,
+    labels: Labels,
+    value: Arc<Mutex<Observations>>,
+}
+
+impl Histogram {
+    /// Record one measurement. `NaN` is ignored.
+    pub fn observe(&self, value: f64) {
+        if value.is_nan() {
+            return;
+        }
+        let mut observations = self
+            .value
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for (bucket, bound) in observations.buckets.iter_mut().zip(&self.family.bounds) {
+            if value <= *bound {
+                *bucket += 1;
+            }
+        }
+        observations.count += 1;
+        observations.sum += value;
+    }
+
+    /// Record how long `work` takes, in seconds, and return its output.
+    pub async fn time<T>(&self, work: impl std::future::Future<Output = T>) -> T {
+        let started = Instant::now();
+        let output = work.await;
+        self.observe(started.elapsed().as_secs_f64());
+        output
+    }
+
+    /// The same histogram for one combination of label values. See
+    /// [`Counter::with`] for the caution about label values.
+    pub fn with(&self, labels: &[(&str, &str)]) -> Histogram {
+        let labels = merge(&self.labels, labels);
+        Histogram {
+            value: self.family.series(&labels),
+            family: self.family.clone(),
+            labels,
+        }
+    }
+
+    /// How many measurements were recorded.
+    pub fn count(&self) -> u64 {
+        self.value
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .count
+    }
+}
+
+fn render_labels(labels: &Labels) -> String {
+    labels
+        .iter()
+        .map(|(name, value)| format!("{name}=\"{}\"", escape(value)))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// Names taken by the request metrics.
@@ -88,15 +187,10 @@ fn merge(base: &Labels, more: &[(&str, &str)]) -> Labels {
 
 impl Family {
     fn series(&self, labels: &Labels) -> Arc<AtomicI64> {
-        let key = labels
-            .iter()
-            .map(|(name, value)| format!("{name}=\"{}\"", escape(value)))
-            .collect::<Vec<_>>()
-            .join(",");
         self.series
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .entry(key)
+            .entry(render_labels(labels))
             .or_default()
             .clone()
     }
@@ -235,6 +329,69 @@ impl Metrics {
         }
     }
 
+    /// A histogram of your own, with the default buckets for durations in
+    /// seconds (5 ms to 10 s). See [`Metrics::histogram_with_buckets`].
+    ///
+    /// ```
+    /// # use rest_rs_http::metrics::Metrics;
+    /// # async fn send_report() {}
+    /// # async fn example() {
+    /// let metrics = Metrics::new();
+    /// let reports = metrics.histogram("report_duration_seconds", "Time to build a report.");
+    /// reports.time(send_report()).await;
+    /// # }
+    /// ```
+    pub fn histogram(&self, name: &str, help: &str) -> Histogram {
+        self.histogram_with_buckets(name, help, &BUCKETS)
+    }
+
+    /// A histogram with your own bucket upper bounds, e.g. sizes in bytes.
+    /// The bounds are sorted; `NaN` and duplicates are dropped. Asking
+    /// again for the same name returns the same histogram and keeps the
+    /// buckets it was first given.
+    ///
+    /// A name already used by a counter, a gauge or the built-in request
+    /// metrics is logged as an error and the histogram is left out of the
+    /// output.
+    pub fn histogram_with_buckets(&self, name: &str, help: &str, buckets: &[f64]) -> Histogram {
+        let name = sanitize(name);
+        let mut bounds: Vec<f64> = buckets.iter().copied().filter(|b| b.is_finite()).collect();
+        bounds.sort_by(f64::total_cmp);
+        bounds.dedup();
+        let new = || {
+            Arc::new(HistogramFamily {
+                help: help.replace('\n', " "),
+                bounds: bounds.clone(),
+                series: Mutex::default(),
+            })
+        };
+        let taken = is_built_in(&name)
+            || self
+                .inner
+                .custom
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .contains_key(&name);
+        let family = if taken {
+            tracing::error!(metric = %name, "this name is already used by another metric; the histogram is not exported");
+            new()
+        } else {
+            self.inner
+                .histograms
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .entry(name)
+                .or_insert_with(new)
+                .clone()
+        };
+        let labels = Labels::new();
+        Histogram {
+            value: family.series(&labels),
+            family,
+            labels,
+        }
+    }
+
     fn family(&self, name: &str, help: &str, kind: &'static str) -> Arc<Family> {
         let name = sanitize(name);
         let new = || {
@@ -247,11 +404,18 @@ impl Metrics {
         // A name can mean one thing only. A clash is a programming mistake:
         // the metric still works in the code that holds it, but it is not
         // exported, so the output stays valid.
-        if BUILT_IN
-            .iter()
-            .any(|built_in| name == *built_in || name.starts_with(&format!("{built_in}_")))
-        {
+        if is_built_in(&name) {
             tracing::error!(metric = %name, "this name belongs to the built-in request metrics; the custom metric is not exported");
+            return new();
+        }
+        if self
+            .inner
+            .histograms
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains_key(&name)
+        {
+            tracing::error!(metric = %name, "a histogram with this name already exists; the new metric is not exported");
             return new();
         }
         let mut custom = self
@@ -417,8 +581,62 @@ impl Metrics {
                 }
             }
         }
+
+        let histograms = self
+            .inner
+            .histograms
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for (name, family) in histograms.iter() {
+            let _ = writeln!(
+                out,
+                "# HELP {name} {}\n# TYPE {name} histogram",
+                family.help
+            );
+            let series = family
+                .series
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for (labels, observations) in series.iter() {
+                let observations = observations
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let separator = if labels.is_empty() { "" } else { "," };
+                for (bound, count) in family.bounds.iter().zip(&observations.buckets) {
+                    let _ = writeln!(
+                        out,
+                        "{name}_bucket{{{labels}{separator}le=\"{bound}\"}} {count}"
+                    );
+                }
+                let _ = writeln!(
+                    out,
+                    "{name}_bucket{{{labels}{separator}le=\"+Inf\"}} {}",
+                    observations.count
+                );
+                if labels.is_empty() {
+                    let _ = writeln!(
+                        out,
+                        "{name}_sum {}\n{name}_count {}",
+                        observations.sum, observations.count
+                    );
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "{name}_sum{{{labels}}} {}\n{name}_count{{{labels}}} {}",
+                        observations.sum, observations.count
+                    );
+                }
+            }
+        }
         out
     }
+}
+
+/// Whether `name` is one of the request metrics, or one of their series.
+fn is_built_in(name: &str) -> bool {
+    BUILT_IN
+        .iter()
+        .any(|built_in| name == *built_in || name.starts_with(&format!("{built_in}_")))
 }
 
 /// Escape a label value.

@@ -60,6 +60,90 @@ pub struct Server {
     tls: Option<crate::tls::TlsConfig>,
 }
 
+/// A response stream that is given up on when nobody takes its chunks.
+///
+/// [`WriteTimeout`] sees a full socket. HTTP/2 can stall one stream with
+/// its own flow control while the socket stays writable, so each stream
+/// is watched as well: once a chunk has been handed over, the next one
+/// must be asked for within `timeout`. Time spent waiting for the
+/// producer (an idle event stream) does not count.
+struct Watched {
+    shared: Arc<std::sync::Mutex<WatchedState>>,
+    watchdog: tokio::task::JoinHandle<()>,
+}
+
+struct WatchedState {
+    stream: Option<crate::response::BodyStream>,
+    /// When the last chunk was handed over, until the next one is asked for.
+    handed_over: Option<tokio::time::Instant>,
+}
+
+impl Watched {
+    fn new(stream: crate::response::BodyStream, timeout: Duration) -> Self {
+        let shared = Arc::new(std::sync::Mutex::new(WatchedState {
+            stream: Some(stream),
+            handed_over: None,
+        }));
+        let state = Arc::downgrade(&shared);
+        let watchdog = tokio::spawn(async move {
+            let tick = (timeout / 4).max(Duration::from_millis(10));
+            loop {
+                tokio::time::sleep(tick).await;
+                let Some(state) = state.upgrade() else { return };
+                let mut state = state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if state.stream.is_none() {
+                    return;
+                }
+                if state.handed_over.is_some_and(|at| at.elapsed() >= timeout) {
+                    tracing::debug!(
+                        "the client stopped reading a response stream; giving up on it"
+                    );
+                    // Dropping the stream tells its producer to stop.
+                    state.stream = None;
+                    return;
+                }
+            }
+        });
+        Self { shared, watchdog }
+    }
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        self.watchdog.abort();
+    }
+}
+
+impl futures_util::Stream for Watched {
+    type Item = crate::Result<bytes::Bytes>;
+
+    fn poll_next(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        use std::task::Poll;
+        let mut state = self
+            .shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.handed_over = None;
+        let Some(stream) = state.stream.as_mut() else {
+            return Poll::Ready(Some(Err(crate::Error::unavailable(
+                "the client stopped reading",
+            ))));
+        };
+        let next = stream.as_mut().poll_next(cx);
+        match &next {
+            Poll::Ready(Some(Ok(_))) => state.handed_over = Some(tokio::time::Instant::now()),
+            Poll::Ready(_) => state.stream = None,
+            Poll::Pending => {}
+        }
+        next
+    }
+}
+
 /// Closes a connection whose peer stops accepting data: a write that
 /// makes no progress for `timeout` fails.
 struct WriteTimeout<IO> {
@@ -203,6 +287,10 @@ impl Server {
     /// (default 60s) before the connection is closed. This bounds
     /// downloads and streams to clients that stop reading; a stream with
     /// nothing to send is not affected.
+    ///
+    /// It also applies to each HTTP/2 stream on its own: a stream whose
+    /// chunks are not taken for this long is ended, even while other
+    /// streams on the connection keep going.
     pub fn write_timeout(mut self, timeout: Duration) -> Self {
         self.write_timeout = timeout;
         self
@@ -386,14 +474,16 @@ async fn serve_connection<IO>(
             let response = app.handle(request).await;
             let body = match response.stream {
                 None => Either::Left(Full::new(response.body)),
-                Some(stream) => Either::Right(StreamBody::new(stream.map(|chunk| {
-                    // A failed stream aborts the connection so the client
-                    // can tell the body is incomplete.
-                    chunk.map(Frame::data).map_err(|e| {
-                        tracing::error!(error = ?e, "response stream failed");
-                        StreamError
-                    })
-                }))),
+                Some(stream) => Either::Right(StreamBody::new(
+                    Watched::new(stream, write_timeout).map(|chunk| {
+                        // A failed stream aborts the connection so the client
+                        // can tell the body is incomplete.
+                        chunk.map(Frame::data).map_err(|e| {
+                            tracing::error!(error = ?e, "response stream failed");
+                            StreamError
+                        })
+                    }),
+                )),
             };
             let mut out = hyper::Response::new(body);
             *out.status_mut() = response.status;

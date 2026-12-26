@@ -22,10 +22,12 @@ async fn start() -> Running {
         generated.key_pair.serialize_pem().as_bytes(),
     )
     .unwrap();
-    let app = Router::new()
-        .get("/", |_req: Request| async { "over tls" })
-        .build()
-        .unwrap();
+    let app = Router::new().get("/", |_req: Request| async { "over tls" });
+    #[cfg(feature = "ws")]
+    let app = app.get("/socket", |mut req: Request| async move {
+        rest_rs_http::ws::upgrade(&mut req, |_socket| async {})
+    });
+    let app = app.build().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(
@@ -127,4 +129,35 @@ fn bad_certificates_are_reported_at_startup() {
     )
     .is_err());
     assert!(TlsConfig::from_pem_files("/nonexistent/cert.pem", "/nonexistent/key.pem").is_err());
+}
+
+/// On a server that encrypts, the default WebSocket origin check wants an
+/// encrypted page: `http://` on the same host is not the same site.
+#[cfg(feature = "ws")]
+#[tokio::test]
+async fn websockets_over_tls_refuse_unencrypted_pages_of_the_same_host() {
+    let server = start().await;
+    let handshake = |origin: &'static str| {
+        let certificate = server.certificate.clone();
+        let addr = server.addr;
+        async move {
+            let tcp = TcpStream::connect(addr).await.unwrap();
+            let mut tls = connector(&certificate, &[b"http/1.1"])
+                .connect(ServerName::try_from("localhost").unwrap(), tcp)
+                .await
+                .unwrap();
+            let request = format!(
+                "GET /socket HTTP/1.1\r\nhost: localhost\r\nconnection: upgrade\r\nupgrade: websocket\r\n\
+                 sec-websocket-version: 13\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\norigin: {origin}\r\n\r\n"
+            );
+            tls.write_all(request.as_bytes()).await.unwrap();
+            let mut buffer = [0u8; 64];
+            let read = tls.read(&mut buffer).await.unwrap();
+            String::from_utf8_lossy(&buffer[..read]).into_owned()
+        }
+    };
+    let plain = handshake("http://localhost").await;
+    assert!(plain.starts_with("HTTP/1.1 403"), "{plain}");
+    let encrypted = handshake("https://localhost").await;
+    assert!(encrypted.starts_with("HTTP/1.1 101"), "{encrypted}");
 }

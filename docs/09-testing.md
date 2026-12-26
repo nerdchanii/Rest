@@ -52,6 +52,9 @@ async fn creates_a_todo() {
 
 실제 의존성 대신 가짜를 넣습니다.
 
+- 트레이트 바인딩을 바꿀 때는 타입을 적습니다: `override_with::<dyn TodoRepository>(..)`.
+- 아무도 주입받지 않는 타입을 교체하면 `create()`가 에러를 냅니다. `::<dyn Trait>`를 빠뜨려 테스트가 실제 구현으로 도는 실수를 막기 위해서입니다.
+
 ```rust
 struct BrokenRepository;
 
@@ -110,3 +113,24 @@ shutdown.run().await;   // on_shutdown 훅을 등록 역순으로 실행
 - **부팅 테스트 하나**: `Application::create::<AppModule>()`가 성공하는지. 의존성 순환과 생성자 실패를 잡습니다.
 - **기능별 API 테스트**: 정상 흐름과 4xx 흐름.
 - **서비스 단위 테스트**: 리포지토리 트레이트를 가짜로 구현해 서비스만 직접 생성합니다.
+
+## `main`과 테스트가 같은 설정을 쓰게 하기
+
+미들웨어와 OpenAPI 설정을 `main.rs`에만 두면 테스트는 그것 없이 돕니다. 함수 하나로 빼서 양쪽에서 씁니다. `rest new`가 만드는 프로젝트는 이 형태입니다.
+
+```rust
+// lib.rs
+pub fn configure(app: Application) -> Application {
+    app.middleware(request_id)
+        .middleware(logger)
+        .openapi("/openapi.json", Info::new("My API", "1.0.0"))
+}
+
+// main.rs
+configure(Application::create::<AppModule>().await?).listen(("0.0.0.0", 3000)).await
+
+// tests
+let app = configure(Application::create::<AppModule>().await.unwrap()).build().unwrap();
+```
+
+- 라우트 충돌, 의존성 순환, 실패한 생성자, 쓰이지 않는 교체는 모두 `create()`에서 에러가 됩니다. 앱을 띄우기만 하는 테스트 하나가 이것들을 잡습니다.

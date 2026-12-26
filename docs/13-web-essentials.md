@@ -62,7 +62,7 @@ impl Guard for AuthGuard {
 ```
 
 - `authorization: Bearer <token>` 헤더의 토큰을 돌려줍니다. 다른 방식이거나 비어 있으면 `None`입니다.
-- 토큰 검증(JWT 등)은 내장하지 않았습니다. 원하는 라이브러리를 provider로 감싸 주입합니다.
+- JWT 검증은 `auth` 기능에 있습니다. ([인증](17-auth.md))
 
 ## 응답 헬퍼
 

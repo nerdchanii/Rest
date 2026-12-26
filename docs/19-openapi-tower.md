@@ -93,7 +93,7 @@ async fn remove(&self, #[param] id: u64) -> Result<()> { /* ... */ }
 ```
 
 - 실제 응답의 상태 코드가 바뀌고, 문서에도 그 코드로 적힙니다.
-- 핸들러가 기본 상태(`200`, 반환값이 없으면 `204`)로 끝났을 때만 적용됩니다. 에러와, 핸들러가 직접 정한 상태 코드는 그대로입니다.
+- 핸들러가 기본 상태(`200`, 반환값이 없으면 `204`)로 끝났을 때만 적용됩니다. 에러와, 핸들러가 직접 정한 다른 상태 코드는 그대로입니다. 핸들러가 직접 `200`을 반환한 경우는 기본 상태와 구별되지 않아 바뀝니다.
 - `200`~`399`만 쓸 수 있습니다. 그 밖의 값은 컴파일 에러입니다.
 
 ### 스키마 공유와 검증 규칙
@@ -135,7 +135,7 @@ async fn remove(&self, #[param] id: u64) -> Result<()> { /* ... */ }
 `tower` 기능(feature)을 켜면 `tower`·`tower-http` 생태계의 레이어를 미들웨어로 쓸 수 있습니다.
 
 ```toml
-rest-rs = { version = "0.1", features = ["tower"] }
+rest-rs = { git = "https://github.com/nerdchanii/Rest", features = ["tower"] }
 tower-http = { version = "0.6", features = ["set-header", "trace"] }
 ```
 

@@ -94,7 +94,7 @@ impl Parse for Args {
 impl Parse for Import {
     fn parse(input: ParseStream) -> Result<Self> {
         let mut module = Path {
-            leading_colon: None,
+            leading_colon: input.parse()?,
             segments: Punctuated::new(),
         };
         let mut types = Vec::new();
@@ -174,10 +174,23 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
         }
     });
 
-    // A binding builds the implementation and hands it out as the trait object.
+    // A binding hands the implementation out as the trait object. An
+    // implementation this module imports is the imported instance (the one
+    // every other module sees); otherwise this module builds its own.
+    let imported_types: Vec<String> = args
+        .imports
+        .iter()
+        .flat_map(|import| &import.types)
+        .map(|ty| ty.to_token_stream().to_string())
+        .collect();
     let bound = args.binds.iter().map(|bind| {
         let interface = &bind.interface;
         let implementation = &bind.implementation;
+        let instance = if imported_types.contains(&implementation.to_token_stream().to_string()) {
+            quote!(<#name as ::rest_rs::Has<#implementation>>::resolve(container))
+        } else {
+            quote!(container.get_or_build::<#name, #implementation>())
+        };
         quote_spanned! {implementation.span()=>
             impl ::rest_rs::Has<#interface> for #name {
                 fn resolve(
@@ -187,8 +200,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
                         if let ::std::option::Option::Some(replacement) = container.overridden::<#interface>() {
                             return ::rest_rs::Result::Ok(replacement);
                         }
-                        let implementation: ::std::sync::Arc<#implementation> =
-                            container.get_or_build::<#name, #implementation>().await?;
+                        let implementation: ::std::sync::Arc<#implementation> = #instance.await?;
                         ::rest_rs::Result::Ok(implementation as ::std::sync::Arc<#interface>)
                     })
                 }
@@ -221,9 +233,28 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
     let providers = &args.providers;
     let interfaces = args.binds.iter().map(|bind| &bind.interface);
     let register_lifecycle = args.lifecycle.iter().map(|ty| {
-        quote_spanned! {ty.span()=>
-            let provider = <Self as ::rest_rs::Has<#ty>>::resolve(container).await?;
-            container.add_lifecycle(provider);
+        let spelled = ty.to_token_stream().to_string();
+        let binding = args
+            .binds
+            .iter()
+            .find(|bind| bind.implementation.to_token_stream().to_string() == spelled);
+        match binding {
+            // The implementation behind a trait binding: the same instance
+            // the binding hands out. When a test replaces the trait, the
+            // real implementation is never built, so it has no hooks to run.
+            Some(bind) if !imported_types.contains(&spelled) => {
+                let interface = &bind.interface;
+                quote_spanned! {ty.span()=>
+                    if container.overridden::<#interface>().is_none() {
+                        let provider = container.get_or_build::<Self, #ty>().await?;
+                        container.add_lifecycle(provider);
+                    }
+                }
+            }
+            _ => quote_spanned! {ty.span()=>
+                let provider = <Self as ::rest_rs::Has<#ty>>::resolve(container).await?;
+                container.add_lifecycle(provider);
+            },
         }
     });
     let register_controllers = args.controllers.iter().map(|ty| {

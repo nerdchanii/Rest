@@ -98,11 +98,14 @@ pub type BootFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
 /// Everything an application file usually needs.
 pub mod prelude {
+    #[cfg(feature = "sqlx")]
+    pub use crate::transactional;
     pub use crate::{
         around, async_trait, controller, injectable, module, retry, Application, Aspect, Error,
-        FromRequest, Guard, Interceptor, IntoResponse, JoinPoint, Json, Lifecycle, Next, Provide,
-        Request, Response, Result, Schema, StatusCode, Validate,
+        FromRequest, Guard, Interceptor, IntoResponse, JoinPoint, Json, Lifecycle, Method, Next,
+        Provide, Request, Response, Result, Schema, StatusCode, Traced, Validate, ValidationErrors,
     };
+    pub use crate::{blocking, try_blocking};
 }
 
 /// A type that can be constructed from the providers visible in module `M`.
@@ -344,6 +347,41 @@ pub mod __private {
     /// The schema of a path parameter read from the `Request` directly.
     pub fn string_schema() -> serde_json::Value {
         serde_json::json!({ "type": "string" })
+    }
+
+    /// What an injectable `new` may return: `Self`, or a `Result` of it.
+    pub trait Built<T> {
+        fn built(self) -> crate::Result<T>;
+    }
+
+    impl<T> Built<T> for T {
+        fn built(self) -> crate::Result<T> {
+            Ok(self)
+        }
+    }
+
+    impl<T, E: Into<crate::Error>> Built<T> for ::core::result::Result<T, E> {
+        fn built(self) -> crate::Result<T> {
+            self.map_err(Into::into)
+        }
+    }
+
+    /// Implemented by every `Result`: what `#[transactional]` needs.
+    #[diagnostic::on_unimplemented(
+        message = "`#[transactional]` needs a method that returns `Result`, not `{Self}`",
+        note = "`Err` is what rolls the transaction back; return `Result<T>`"
+    )]
+    pub trait IsResult {}
+
+    impl<T, E> IsResult for ::core::result::Result<T, E> {}
+
+    /// Passes the future through; exists for the error message above.
+    pub fn returns_result<F>(future: F) -> F
+    where
+        F: ::core::future::Future,
+        F::Output: IsResult,
+    {
+        future
     }
 
     /// Tells whether a method's output is a failure, whatever name its

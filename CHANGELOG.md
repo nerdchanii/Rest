@@ -4,6 +4,20 @@ All notable changes are listed here. Versions follow [semantic versioning](https
 
 ## Unreleased
 
+### Latest round
+
+- Fixed: `binds(dyn Trait => Impl)` built a second instance of `Impl` when the module imported it. The imported instance is now used.
+- Fixed: an HTTP/2 stream whose client stopped reading was never given up on; `write_timeout` now applies per stream.
+- Fixed: `override_with(..)` for a type nothing injects (usually a missing `::<dyn Trait>`) was silently ignored; `create()` now fails.
+- Fixed: conflicting routes are reported by `Application::create`, not only by `build`/`listen`.
+- Fixed: validation errors name fields as the client sent them (`#[serde(rename..)]`).
+- Fixed: a bound implementation can be listed in `lifecycle(..)`; `#[cfg]` on a handler; `new` returning a `Result` alias; `imports(::krate::Module)`.
+- Added: validation rules `url` and `each(..)`; `Validate`/`length` for `Box`, maps and sets; a stricter `email`.
+- Added: `Metrics::histogram` and `histogram_with_buckets`.
+- Added: `Router::check`; `blocking`, `try_blocking`, `transactional`, `Traced`, `Method`, `ValidationErrors` in the prelude.
+- CLI: generated code is formatted and lint-clean, uses a repository trait, and shares `configure` between `main` and tests.
+- Clearer compile errors for `#[transactional]`, `#[body]` types and controller mistakes.
+
 Nothing has been published to crates.io yet; this is what 0.1.0 will contain.
 
 ### Framework (`rest-rs`)

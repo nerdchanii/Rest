@@ -230,6 +230,38 @@ impl Router {
     ///
     /// Conflicting or malformed routes are reported here, at startup,
     /// instead of misbehaving at request time.
+    /// Report what [`Router::build`] would refuse (conflicting or malformed
+    /// routes), without consuming the router.
+    pub fn check(&self) -> Result<()> {
+        if let Some(problem) = self.problems.first() {
+            return Err(Error::internal(format!("invalid router: {problem}")));
+        }
+        let mut methods: Vec<(&Method, matchit::Router<()>)> = Vec::new();
+        for route in &self.routes {
+            let index = match methods
+                .iter()
+                .position(|(method, _)| *method == route.method)
+            {
+                Some(index) => index,
+                None => {
+                    methods.push((&route.method, matchit::Router::new()));
+                    methods.len() - 1
+                }
+            };
+            methods[index]
+                .1
+                .insert(route.path.as_str(), ())
+                .map_err(|e| {
+                    Error::internal(format!(
+                        "invalid route `{} {}`: {e}",
+                        route.method, route.path
+                    ))
+                })?;
+        }
+        Ok(())
+    }
+
+    /// Finish the router. Fails on what [`Router::check`] reports.
     pub fn build(self) -> Result<App> {
         if let Some(problem) = self.problems.first() {
             return Err(Error::internal(format!("invalid router: {problem}")));

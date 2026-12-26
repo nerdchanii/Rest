@@ -416,3 +416,40 @@ fn custom_metrics_render_valid_text_whatever_the_calls() {
         "{text}"
     );
 }
+
+#[tokio::test]
+async fn applications_define_their_own_histograms() {
+    let metrics = rest_rs_http::metrics::Metrics::new();
+    let sizes =
+        metrics.histogram_with_buckets("upload_bytes", "Upload sizes.", &[1000.0, 10.0, 100.0]);
+    for size in [5.0, 50.0, 50.0, 5000.0, f64::NAN] {
+        sizes.observe(size);
+    }
+    sizes.with(&[("kind", "image")]).observe(7.0);
+    assert_eq!(sizes.count(), 4, "NaN is not a measurement");
+
+    let jobs = metrics.histogram("job_seconds", "Job time.");
+    assert_eq!(jobs.time(async { 42 }).await, 42);
+    // A name means one thing: this counter is not exported.
+    metrics.counter("upload_bytes", "Clash.").inc();
+
+    let text = metrics.render();
+    for line in [
+        "# TYPE upload_bytes histogram",
+        // Buckets are sorted and cumulative.
+        r#"upload_bytes_bucket{le="10"} 1"#,
+        r#"upload_bytes_bucket{le="100"} 3"#,
+        r#"upload_bytes_bucket{le="1000"} 3"#,
+        r#"upload_bytes_bucket{le="+Inf"} 4"#,
+        "upload_bytes_sum 5105",
+        "upload_bytes_count 4",
+        r#"upload_bytes_bucket{kind="image",le="10"} 1"#,
+        r#"upload_bytes_count{kind="image"} 1"#,
+        r#"job_seconds_bucket{le="0.005"} 1"#,
+        "job_seconds_count 1",
+    ] {
+        assert!(text.contains(line), "missing `{line}` in:\n{text}");
+    }
+    assert!(!text.contains("Clash."), "{text}");
+    assert_eq!(text.matches("# TYPE upload_bytes").count(), 1);
+}

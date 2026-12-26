@@ -399,3 +399,99 @@ async fn a_client_that_stops_reading_is_disconnected() {
         .expect("the server must stop producing for a client that does not read");
     drop(stream);
 }
+
+/// HTTP/2 has its own flow control: a client can stop a stream without the
+/// socket ever filling up. Such a stream must be given up on too.
+#[tokio::test]
+async fn an_http2_client_that_stops_reading_a_stream_is_given_up_on() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    struct Flag(Arc<AtomicBool>);
+    impl Drop for Flag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    let dropped = Arc::new(AtomicBool::new(false));
+    let flag = dropped.clone();
+    let app = rest_rs_http::Router::new()
+        .get("/endless", move |_req: Request| {
+            let flag = Flag(flag.clone());
+            async move {
+                let chunk = rest_rs_http::Bytes::from(vec![b'x'; 16 * 1024]);
+                rest_rs_http::Response::stream(futures_util::stream::unfold(flag, move |flag| {
+                    let chunk = chunk.clone();
+                    async move { Some((Ok::<_, rest_rs_http::Error>(chunk), flag)) }
+                }))
+            }
+        })
+        .build()
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(
+        Server::new(app)
+            .write_timeout(Duration::from_millis(300))
+            .serve(listener, std::future::pending()),
+    );
+
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    let (mut client, connection) = h2::client::handshake(tcp).await.unwrap();
+    // The connection itself stays healthy: pings and window updates flow.
+    tokio::spawn(connection);
+    let request = http::Request::get(format!("http://{addr}/endless"))
+        .body(())
+        .unwrap();
+    let (response, _) = client.send_request(request, true).unwrap();
+    // Headers arrive; the body is never read, so its window never reopens.
+    let response = response.await.unwrap();
+    assert_eq!(response.status(), 200);
+
+    let gave_up = async {
+        while !dropped.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), gave_up)
+        .await
+        .expect("the server must stop producing for a stream nobody reads");
+    drop(response);
+}
+
+/// The stream watchdog counts only time the client spends not taking
+/// data. A quiet event stream, read by a client that keeps up, lives on.
+#[tokio::test]
+async fn a_quiet_stream_with_an_attentive_client_is_not_cut() {
+    let app = rest_rs_http::Router::new()
+        .get("/quiet", |_req: Request| async {
+            let (sender, body) = rest_rs_http::stream::channel(4);
+            tokio::spawn(async move {
+                let _ = sender.send("first ").await;
+                // Far longer than the write timeout below.
+                tokio::time::sleep(Duration::from_millis(600)).await;
+                let _ = sender.send("second").await;
+            });
+            rest_rs_http::Response::stream(body)
+        })
+        .build()
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(
+        Server::new(app)
+            .write_timeout(Duration::from_millis(100))
+            .serve(listener, std::future::pending()),
+    );
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream
+        .write_all(b"GET /quiet HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).await.unwrap();
+    assert!(response.contains("first "), "{response}");
+    assert!(response.contains("second"), "{response}");
+    // The body ended properly (the final chunk marker), not by a cut.
+    assert!(response.ends_with("0\r\n\r\n"), "{response}");
+}

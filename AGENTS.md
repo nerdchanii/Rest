@@ -58,6 +58,29 @@ rest generate resource product
 - 요청에서 받은 경로로 파일을 열지 않는다. `files::dir`를 쓴다. 요청에서 받은 주소로 리다이렉트하지 않는다.
 - 스트리밍/SSE를 보내는 태스크는 `send`가 실패하면 즉시 멈춘다. 클라이언트가 끊긴 것이다.
 - 로그인 사용자 같은 요청별 값은 provider에 저장하지 않는다. `req.insert`와 `#[ext]`를 쓴다.
+- 다른 모듈의 provider는 `providers(...)`에 다시 적지 않는다(인스턴스가 하나 더 생긴다). `imports(Other::{X})`로 가져온다.
+- 미들웨어·OpenAPI 설정은 `lib.rs`의 `configure(app)` 함수에 두고 `main`과 테스트가 같이 쓴다.
+
+## 핸들러 인자
+
+| 속성 | 출처 |
+|---|---|
+| `#[param] id: u64` / `#[param("id")] x: u64` | 경로 `/{id}` |
+| `#[query] q: T` / `#[query(validate)]` | 쿼리 문자열 |
+| `#[body] dto: T` / `#[body(validate)]` | JSON 본문 |
+| `#[header("x-name")] v: String` | 헤더 (`Option<T>`이면 없어도 됨) |
+| `#[cookie("name")] v: String` | 쿠키 |
+| `#[ext] user: CurrentUser` | 가드가 `req.insert(..)`로 넣은 값 |
+| `#[extract] page: Page` | `FromRequest`를 구현한 타입 |
+| `#[from(self.tokens)] user: CurrentUser` | 주입된 provider(`Provide<T>`)가 만든 값 |
+| `req: Request` | 요청 전체 |
+
+- 가드 안에서 앞 가드가 넣은 값은 `req.extension::<T>()` 또는 `req.require::<T>()?`로 읽는다.
+
+## 가져오기
+
+- `use rest_rs::prelude::*;` 하나로 속성(`module`, `injectable`, `controller`, `around`, `retry`, `transactional`, `async_trait`), 트레이트(`Guard`, `Interceptor`, `Aspect`, `Lifecycle`, `Provide`, `FromRequest`, `Validate`, `Schema`), 타입(`Application`, `Request`, `Response`, `Json`, `Error`, `Result`, `StatusCode`, `Method`, `Next`, `JoinPoint`, `Traced`, `ValidationErrors`), `blocking`, `try_blocking`이 들어온다.
+- 따로 가져오는 것: `rest_rs::db::Db`, `rest_rs::schedule::Scheduler`, `rest_rs::middleware::{..}`, `rest_rs::auth::{..}`, `rest_rs::openapi::Info`, `rest_rs::env`.
 
 ## 컴파일 에러 대응
 
@@ -70,6 +93,10 @@ rest generate resource product
 | `route ... has no path parameter {x}` | 경로의 이름과 `#[param]` 인자 이름을 맞춤 |
 | `say where this argument comes from` | 인자에 출처 속성 추가 |
 | `every field of an #[injectable] struct must be Arc<T>` | `impl` + `new` 형태로 바꿈 |
+| `#[transactional] needs a method that returns Result` | 반환 타입을 `Result<T>`로 바꿈 |
+| (부팅) `the override for X is never injected` | `override_with::<dyn Trait>(..)`처럼 주입되는 타입을 적음 |
+| (부팅) `invalid route ... conflict` | 같은 메서드·경로의 핸들러가 둘. 하나를 바꿈 |
+| `type annotations needed` (스케줄러 작업) | 작업 끝을 `Ok::<(), Error>(())`로 적음 |
 
 ## 횡단 관심사를 어디에 둘 것인가
 

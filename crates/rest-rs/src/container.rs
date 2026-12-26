@@ -1,5 +1,6 @@
 use std::any::{type_name, Any, TypeId};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use rest_rs_http::BoxFuture;
@@ -15,7 +16,7 @@ pub struct Container {
     /// Keyed by (owning module, provider type): each module owns its providers.
     instances: HashMap<(TypeId, TypeId), Arc<dyn Any + Send + Sync>>,
     /// Replacements keyed by the injected type; each value is an `Arc<T>`.
-    overrides: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
+    overrides: HashMap<TypeId, Override>,
     resolving: Vec<((TypeId, TypeId), &'static str)>,
     modules: HashSet<TypeId>,
     hooks: Vec<LifecycleHook>,
@@ -28,16 +29,36 @@ impl Container {
     }
 
     pub(crate) fn set_override<T: ?Sized + Send + Sync + 'static>(&mut self, instance: Arc<T>) {
-        self.overrides.insert(TypeId::of::<T>(), Box::new(instance));
+        self.overrides.insert(
+            TypeId::of::<T>(),
+            Override {
+                instance: Box::new(instance),
+                name: type_name::<T>(),
+                used: AtomicBool::new(false),
+            },
+        );
+    }
+
+    /// Replacements nothing asked for: almost always a missing
+    /// `::<dyn Trait>` on `override_with`, which would otherwise leave the
+    /// test running against the real dependency.
+    pub(crate) fn unused_overrides(&self) -> Vec<&'static str> {
+        let mut unused: Vec<&'static str> = self
+            .overrides
+            .values()
+            .filter(|replacement| !replacement.used.load(Ordering::Relaxed))
+            .map(|replacement| replacement.name)
+            .collect();
+        unused.sort_unstable();
+        unused
     }
 
     /// The replacement registered for `T`, if any.
     #[doc(hidden)]
     pub fn overridden<T: ?Sized + 'static>(&self) -> Option<Arc<T>> {
-        self.overrides
-            .get(&TypeId::of::<T>())?
-            .downcast_ref::<Arc<T>>()
-            .cloned()
+        let replacement = self.overrides.get(&TypeId::of::<T>())?;
+        replacement.used.store(true, Ordering::Relaxed);
+        replacement.instance.downcast_ref::<Arc<T>>().cloned()
     }
 
     /// Register the lifecycle hooks of a provider. Registering the same
@@ -115,11 +136,25 @@ impl Container {
         let built = T::build(self).await;
         self.resolving.pop();
 
-        let instance =
-            Arc::new(built.map_err(|e| Error::internal(format!("failed to build `{name}`: {e}")))?);
+        let instance = Arc::new(built.map_err(|e| {
+            // The cause without its own "500 Internal Server Error: ",
+            // which the error built here says already.
+            let cause = e.to_string();
+            let cause = cause
+                .strip_prefix("500 Internal Server Error: ")
+                .unwrap_or(&cause);
+            Error::internal(format!("failed to build `{name}`: {cause}"))
+        })?);
         self.instances.insert(key, instance.clone());
         Ok(instance)
     }
+}
+
+/// A replacement registered with `override_with`; `instance` is an `Arc<T>`.
+struct Override {
+    instance: Box<dyn Any + Send + Sync>,
+    name: &'static str,
+    used: AtomicBool,
 }
 
 /// The start and shutdown callbacks of one provider.

@@ -27,27 +27,15 @@ tracing = "0.1"
 tracing-subscriber = "0.3"
 "#;
 
-pub const MAIN_RS: &str = r#"use std::time::Duration;
-
-use rest_rs::middleware::{compression, logger, request_id, security_headers, timeout};
-use rest_rs::openapi::Info;
-use rest_rs::{env, Application, Result};
-use {{snake}}::AppModule;
+pub const MAIN_RS: &str = r#"use rest_rs::{env, Application, Result};
+use {{snake}}::{configure, AppModule};
 
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
 
     let port: u16 = env::or("PORT", 3000)?;
-    Application::create::<AppModule>()
-        .await?
-        .middleware(request_id)
-        .middleware(logger)
-        .middleware(security_headers)
-        .middleware(timeout(Duration::from_secs(30)))
-        .middleware(compression)
-        .openapi("/openapi.json", Info::new("{{Pascal}} API", env!("CARGO_PKG_VERSION")))
-        .swagger_ui("/docs", "/openapi.json")
+    configure(Application::create::<AppModule>().await?)
         .listen(("0.0.0.0", port))
         .await
 }
@@ -59,14 +47,35 @@ pub const LIB_RS: &str = r#"//! One feature = one folder = one module. Add featu
 pub mod config;
 pub mod health;
 
+use std::time::Duration;
+
+use rest_rs::middleware::{compression, logger, request_id, security_headers, timeout};
+use rest_rs::openapi::Info;
 use rest_rs::prelude::*;
 
-use crate::config::ConfigModule;
 use crate::health::HealthModule;
 
 /// The root module: everything the application is made of.
-#[module(imports(ConfigModule, HealthModule))]
+///
+/// `ConfigModule` is not listed here: a feature that needs the settings
+/// imports them itself, with `imports(ConfigModule::{AppConfig})`.
+#[module(imports(HealthModule))]
 pub struct AppModule;
+
+/// Middleware and API documentation. `main` and the tests both build the
+/// application through this, so tests exercise what production runs.
+pub fn configure(app: Application) -> Application {
+    app.middleware(request_id)
+        .middleware(logger)
+        .middleware(security_headers)
+        .middleware(timeout(Duration::from_secs(30)))
+        .middleware(compression)
+        .openapi(
+            "/openapi.json",
+            Info::new("{{Pascal}} API", env!("CARGO_PKG_VERSION")),
+        )
+        .swagger_ui("/docs", "/openapi.json")
+}
 "#;
 
 pub const CONFIG_RS: &str = r#"use rest_rs::env;
@@ -114,10 +123,12 @@ pub const API_TEST_RS: &str = r#"//! Tests run against the wired application, wi
 
 use rest_rs::prelude::*;
 use rest_rs::App;
-use {{snake}}::AppModule;
+use {{snake}}::{configure, AppModule};
 
 async fn app() -> App {
-    Application::create::<AppModule>().await.unwrap().build().unwrap()
+    configure(Application::create::<AppModule>().await.unwrap())
+        .build()
+        .unwrap()
 }
 
 #[tokio::test]
@@ -130,6 +141,12 @@ async fn health_check_answers() {
 async fn unknown_paths_are_404() {
     let res = app().await.handle(Request::get("/nope")).await;
     assert_eq!(res.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_api_is_documented() {
+    let res = app().await.handle(Request::get("/openapi.json")).await;
+    assert_eq!(res.status, StatusCode::OK);
 }
 "#;
 
@@ -170,13 +187,15 @@ attribute to add.
 
 ```text
 src/
-  main.rs        starts the server: middleware, port, OpenAPI
-  lib.rs         AppModule: the list of feature modules
+  main.rs        starts the server
+  lib.rs         AppModule (the list of feature modules) and `configure`
+                 (middleware, OpenAPI), shared by `main` and the tests
   config.rs      AppConfig: settings from the environment
   health.rs      GET /health
   <feature>/     one folder per feature
     mod.rs         the feature's module: what it provides, imports, exports
     dto.rs         request and response shapes, validation rules
+    repository.rs  storage, behind a trait (in memory until you replace it)
     service.rs     business rules
     controller.rs  HTTP in, HTTP out; no business rules
 tests/           tests against the whole application, no socket needed
@@ -184,14 +203,14 @@ tests/           tests against the whole application, no socket needed
 
 ## Rules
 
-1. Add a feature with `rest generate resource <name>`; do not hand-write the folder.
-2. Dependencies point one way: controller -> service -> (repository).
+1. Start a feature with `rest generate resource <name>`, then change the generated files to fit: the fields in `dto.rs`, the storage in `repository.rs`.
+2. Dependencies point one way: controller -> service -> repository (a trait, bound in `mod.rs` with `binds(dyn XRepository => Impl)`).
 3. A struct that is injected gets `#[injectable]` and is listed in its module's `providers(..)`.
 4. To use a provider from another module: that module lists it in `exports(..)`, and this module lists the module in `imports(..)`.
 5. Handlers return `Result<T>`; use `?`. Never `unwrap()` or `expect()` on a request path.
 6. Errors are `Error::not_found(..)`, `Error::bad_request(..)`, `Error::conflict(..)`, `Error::unauthorized(..)`, `Error::forbidden(..)`.
 7. Request bodies are `#[body(validate)] input: Dto` with `#[derive(Deserialize, Validate, Schema)]` on the DTO.
-8. Blocking work (CPU-heavy code, synchronous I/O) goes in `rest_rs::blocking(|| ..)`.
+8. Blocking work (CPU-heavy code, synchronous I/O) goes in `blocking(|| ..)` or `try_blocking(|| ..)`.
 9. Every route gets a test in `tests/`, including one failure case.
 
 ## Handler arguments
@@ -203,8 +222,24 @@ tests/           tests against the whole application, no socket needed
 | `#[body] dto: T` / `#[body(validate)]` | JSON body |
 | `#[header("x-name")] v: String` | header (`Option<T>` if optional) |
 | `#[cookie("name")] v: String` | cookie |
-| `#[ext] user: CurrentUser` | value a guard put on the request |
+| `#[ext] user: CurrentUser` | value a guard put on the request with `req.insert(..)` |
+| `#[extract] page: Page` | a type that implements `FromRequest` |
+| `#[from(self.tokens)] user: CurrentUser` | built by an injected provider (`Provide<T>`) |
 | `req: Request` | the whole request |
+
+## What is in scope
+
+`use rest_rs::prelude::*;` brings the attributes (`module`, `injectable`,
+`controller`, `around`, `retry`, `transactional`, `async_trait`), the traits
+(`Guard`, `Interceptor`, `Aspect`, `Lifecycle`, `Provide`, `FromRequest`,
+`Validate`, `Schema`) and the types (`Application`, `Request`, `Response`,
+`Json`, `Error`, `Result`, `StatusCode`, `Next`, `JoinPoint`), plus
+`blocking` and `try_blocking`. The route attributes (`get`, `post`, ..),
+`guard`, `status` and the argument attributes only work inside a
+`#[controller]` block and need no import.
+
+Inside a guard, read what an earlier guard stored with
+`req.extension::<T>()` (an `Option`) or `req.require::<T>()?`.
 
 ## Before finishing
 
@@ -215,16 +250,19 @@ cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test
 
 pub const RESOURCE_MOD_RS: &str = r#"mod controller;
 mod dto;
+mod repository;
 mod service;
 
 use rest_rs::prelude::*;
 
 pub use controller::{{Pascal}}Controller;
-pub use dto::{Create{{Pascal}}, {{Pascal}}, Update{{Pascal}}};
+pub use dto::{Create{{Pascal}}, Update{{Pascal}}, {{Pascal}}};
+pub use repository::{InMemory{{Pascal}}Repository, {{Pascal}}Repository};
 pub use service::{{Pascal}}Service;
 
 #[module(
     providers({{Pascal}}Service),
+    binds(dyn {{Pascal}}Repository => InMemory{{Pascal}}Repository),
     controllers({{Pascal}}Controller),
     exports({{Pascal}}Service),
 )]
@@ -256,74 +294,129 @@ pub struct Update{{Pascal}} {
 }
 "#;
 
-pub const RESOURCE_SERVICE_RS: &str = r#"use std::sync::Mutex;
+pub const RESOURCE_REPOSITORY_RS: &str = r#"use std::sync::Mutex;
 
 use rest_rs::prelude::*;
 
-use super::dto::{Create{{Pascal}}, Update{{Pascal}}, {{Pascal}}};
+use super::dto::{{Pascal}};
 
-/// Business rules for the {{words}} feature.
-///
-/// Records live in memory so the generated code runs as it is. Replace the
-/// `Mutex` with a repository (see the database guide) when you add storage.
-pub struct {{Pascal}}Service {
+/// Where {{words}} records are kept. The service only knows this trait:
+/// to use a database, write another implementation and change the
+/// `binds(..)` line in `mod.rs`.
+#[async_trait]
+pub trait {{Pascal}}Repository: Send + Sync {
+    async fn list(&self) -> Result<Vec<{{Pascal}}>>;
+    async fn find(&self, id: u64) -> Result<Option<{{Pascal}}>>;
+    async fn insert(&self, name: String) -> Result<{{Pascal}}>;
+    async fn save(&self, record: {{Pascal}}) -> Result<()>;
+    /// Whether there was a record to delete.
+    async fn delete(&self, id: u64) -> Result<bool>;
+}
+
+/// Records in memory, so the generated code runs as it is. They are lost
+/// on restart.
+#[derive(Default)]
+pub struct InMemory{{Pascal}}Repository {
     records: Mutex<Vec<{{Pascal}}>>,
-    next_id: Mutex<u64>,
+    last_id: Mutex<u64>,
 }
 
 #[injectable]
-impl {{Pascal}}Service {
+impl InMemory{{Pascal}}Repository {
     fn new() -> Self {
-        Self { records: Mutex::new(Vec::new()), next_id: Mutex::new(1) }
+        Self::default()
     }
 }
 
-impl {{Pascal}}Service {
+impl InMemory{{Pascal}}Repository {
     fn records(&self) -> std::sync::MutexGuard<'_, Vec<{{Pascal}}>> {
-        self.records.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.records
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+}
 
-    pub async fn list(&self) -> Result<Vec<{{Pascal}}>> {
+#[async_trait]
+impl {{Pascal}}Repository for InMemory{{Pascal}}Repository {
+    async fn list(&self) -> Result<Vec<{{Pascal}}>> {
         Ok(self.records().clone())
     }
 
-    pub async fn find(&self, id: u64) -> Result<{{Pascal}}> {
-        self.records()
-            .iter()
-            .find(|record| record.id == id)
-            .cloned()
-            .ok_or_else(|| Error::not_found(format!("{{words}} {id} not found")))
+    async fn find(&self, id: u64) -> Result<Option<{{Pascal}}>> {
+        Ok(self.records().iter().find(|record| record.id == id).cloned())
     }
 
-    pub async fn create(&self, input: Create{{Pascal}}) -> Result<{{Pascal}}> {
+    async fn insert(&self, name: String) -> Result<{{Pascal}}> {
         let id = {
-            let mut next_id = self.next_id.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            let id = *next_id;
-            *next_id += 1;
-            id
+            let mut last_id = self
+                .last_id
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *last_id += 1;
+            *last_id
         };
-        let record = {{Pascal}} { id, name: input.name };
+        let record = {{Pascal}} { id, name };
         self.records().push(record.clone());
         Ok(record)
     }
 
-    pub async fn update(&self, id: u64, input: Update{{Pascal}}) -> Result<{{Pascal}}> {
-        let mut records = self.records();
-        let record = records
-            .iter_mut()
-            .find(|record| record.id == id)
-            .ok_or_else(|| Error::not_found(format!("{{words}} {id} not found")))?;
-        if let Some(name) = input.name {
-            record.name = name;
+    async fn save(&self, record: {{Pascal}}) -> Result<()> {
+        if let Some(existing) = self.records().iter_mut().find(|r| r.id == record.id) {
+            *existing = record;
         }
-        Ok(record.clone())
+        Ok(())
     }
 
-    pub async fn remove(&self, id: u64) -> Result<()> {
+    async fn delete(&self, id: u64) -> Result<bool> {
         let mut records = self.records();
         let before = records.len();
         records.retain(|record| record.id != id);
-        if records.len() == before {
+        Ok(records.len() != before)
+    }
+}
+"#;
+
+pub const RESOURCE_SERVICE_RS: &str = r#"use std::sync::Arc;
+
+use rest_rs::prelude::*;
+
+use super::dto::{Create{{Pascal}}, Update{{Pascal}}, {{Pascal}}};
+use super::repository::{{Pascal}}Repository;
+
+/// Business rules for the {{words}} feature. Storage is behind
+/// [`{{Pascal}}Repository`], so the rules can be tested without it.
+#[injectable]
+pub struct {{Pascal}}Service {
+    repository: Arc<dyn {{Pascal}}Repository>,
+}
+
+impl {{Pascal}}Service {
+    pub async fn list(&self) -> Result<Vec<{{Pascal}}>> {
+        self.repository.list().await
+    }
+
+    pub async fn find(&self, id: u64) -> Result<{{Pascal}}> {
+        self.repository
+            .find(id)
+            .await?
+            .ok_or_else(|| Error::not_found(format!("{{words}} {id} not found")))
+    }
+
+    pub async fn create(&self, input: Create{{Pascal}}) -> Result<{{Pascal}}> {
+        self.repository.insert(input.name).await
+    }
+
+    pub async fn update(&self, id: u64, input: Update{{Pascal}}) -> Result<{{Pascal}}> {
+        let mut record = self.find(id).await?;
+        if let Some(name) = input.name {
+            record.name = name;
+        }
+        self.repository.save(record.clone()).await?;
+        Ok(record)
+    }
+
+    pub async fn remove(&self, id: u64) -> Result<()> {
+        if !self.repository.delete(id).await? {
             return Err(Error::not_found(format!("{{words}} {id} not found")));
         }
         Ok(())
@@ -380,46 +473,95 @@ impl {{Pascal}}Controller {
 }
 "#;
 
-pub const RESOURCE_TEST_RS: &str = r#"use rest_rs::prelude::*;
+pub const RESOURCE_TEST_RS: &str = r#"use std::sync::Arc;
+
+use rest_rs::prelude::*;
 use rest_rs::App;
 use serde_json::{json, Value};
-use {{package}}::AppModule;
+use {{package}}::{{snake}}::{{{Pascal}}, {{Pascal}}Repository};
+use {{package}}::{configure, AppModule};
 
 async fn app() -> App {
-    Application::create::<AppModule>().await.unwrap().build().unwrap()
+    configure(Application::create::<AppModule>().await.unwrap())
+        .build()
+        .unwrap()
 }
 
 #[tokio::test]
 async fn create_read_update_delete() {
     let app = app().await;
 
-    let res = app.handle(Request::post("/{{route}}").with_json(&json!({ "name": "first" }))).await;
+    let res = app
+        .handle(Request::post("/{{route}}").with_json(&json!({ "name": "first" })))
+        .await;
     assert_eq!(res.status, StatusCode::CREATED);
     let created: Value = res.body_json().unwrap();
     let id = created["id"].as_u64().unwrap();
+    let path = format!("/{{route}}/{id}");
 
-    let res = app.handle(Request::get(&format!("/{{route}}/{id}"))).await;
+    let res = app.handle(Request::get(&path)).await;
     assert_eq!(res.body_json::<Value>().unwrap()["name"], "first");
 
-    let res = app.handle(Request::patch(&format!("/{{route}}/{id}")).with_json(&json!({ "name": "renamed" }))).await;
+    let res = app
+        .handle(Request::patch(&path).with_json(&json!({ "name": "renamed" })))
+        .await;
     assert_eq!(res.body_json::<Value>().unwrap()["name"], "renamed");
 
     let res = app.handle(Request::get("/{{route}}")).await;
     assert_eq!(res.body_json::<Vec<Value>>().unwrap().len(), 1);
 
-    let res = app.handle(Request::delete(&format!("/{{route}}/{id}"))).await;
+    let res = app.handle(Request::delete(&path)).await;
     assert_eq!(res.status, StatusCode::NO_CONTENT);
-    let res = app.handle(Request::get(&format!("/{{route}}/{id}"))).await;
+    let res = app.handle(Request::get(&path)).await;
     assert_eq!(res.status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
 async fn invalid_input_is_refused() {
     let app = app().await;
-    let res = app.handle(Request::post("/{{route}}").with_json(&json!({ "name": "  " }))).await;
+    let res = app
+        .handle(Request::post("/{{route}}").with_json(&json!({ "name": "  " })))
+        .await;
     assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
     let res = app.handle(Request::get("/{{route}}/not-a-number")).await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST);
+}
+
+/// Storage that always fails, to see what callers get when it does.
+struct Broken;
+
+#[async_trait]
+impl {{Pascal}}Repository for Broken {
+    async fn list(&self) -> Result<Vec<{{Pascal}}>> {
+        Err(Error::internal("the database is down"))
+    }
+    async fn find(&self, _id: u64) -> Result<Option<{{Pascal}}>> {
+        Err(Error::internal("the database is down"))
+    }
+    async fn insert(&self, _name: String) -> Result<{{Pascal}}> {
+        Err(Error::internal("the database is down"))
+    }
+    async fn save(&self, _record: {{Pascal}}) -> Result<()> {
+        Err(Error::internal("the database is down"))
+    }
+    async fn delete(&self, _id: u64) -> Result<bool> {
+        Err(Error::internal("the database is down"))
+    }
+}
+
+#[tokio::test]
+async fn storage_failures_are_a_500_without_details() {
+    // Any provider can be replaced for a test.
+    let app = Application::builder::<AppModule>()
+        .override_with::<dyn {{Pascal}}Repository>(Arc::new(Broken))
+        .create()
+        .await
+        .unwrap()
+        .build()
+        .unwrap();
+    let res = app.handle(Request::get("/{{route}}")).await;
+    assert_eq!(res.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!res.body_text().contains("database"));
 }
 "#;
 

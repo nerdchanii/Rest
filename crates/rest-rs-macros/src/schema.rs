@@ -146,6 +146,13 @@ fn validation_keywords(attrs: &[Attribute], ty: &Type) -> Result<Vec<TokenStream
                 });
             } else if meta.path.is_ident("email") {
                 keywords.push(quote!(map.insert("format".to_owned(), "email".into());));
+            } else if meta.path.is_ident("url") {
+                keywords.push(quote!(map.insert("format".to_owned(), "uri".into());));
+            } else if meta.path.is_ident("each") {
+                // Rules for the elements: not expressed in the schema.
+                let content;
+                syn::parenthesized!(content in meta.input);
+                content.parse::<proc_macro2::TokenStream>()?;
             } else if meta.input.peek(syn::Token![=]) {
                 // `custom = path`: nothing to say in a schema.
                 meta.value()?.parse::<syn::Expr>()?;
@@ -218,15 +225,15 @@ pub fn docs(attrs: &[Attribute]) -> Option<String> {
 }
 
 #[derive(Default)]
-struct SerdeOptions {
-    rename: Option<String>,
-    rename_all: Option<String>,
+pub(crate) struct SerdeOptions {
+    pub(crate) rename: Option<String>,
+    pub(crate) rename_all: Option<String>,
     skip: bool,
     has_default: bool,
 }
 
 /// The `#[serde(...)]` options that change the JSON shape.
-fn serde_options(attrs: &[Attribute]) -> Result<SerdeOptions> {
+pub(crate) fn serde_options(attrs: &[Attribute]) -> Result<SerdeOptions> {
     let mut options = SerdeOptions::default();
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("serde")) {
         attr.parse_nested_meta(|meta| {
@@ -291,7 +298,7 @@ fn serde_options(attrs: &[Attribute]) -> Result<SerdeOptions> {
 
 /// Apply a serde `rename_all` rule to a field (`snake_case`) or variant
 /// (`PascalCase`) name.
-fn rename(name: &str, rule: Option<&str>, is_variant: bool) -> String {
+pub(crate) fn rename(name: &str, rule: Option<&str>, is_variant: bool) -> String {
     let Some(rule) = rule else {
         return name.to_owned();
     };

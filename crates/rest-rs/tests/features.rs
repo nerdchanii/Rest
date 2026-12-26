@@ -1453,3 +1453,284 @@ mod regressions {
         );
     }
 }
+
+mod more_rules {
+    use rest_rs::prelude::*;
+    use serde::Deserialize;
+
+    #[derive(Debug, Deserialize, Validate, Schema)]
+    struct Bookmark {
+        #[validate(url)]
+        url: String,
+        #[validate(length(max = 3), each(not_blank, length(max = 5)))]
+        tags: Vec<String>,
+        #[validate(each(url))]
+        mirrors: Option<Vec<String>>,
+    }
+
+    fn errors(bookmark: &Bookmark) -> String {
+        match bookmark.validate() {
+            Ok(()) => String::new(),
+            Err(errors) => format!("{errors:?}"),
+        }
+    }
+
+    #[test]
+    fn urls_and_list_elements_are_checked() {
+        let good = Bookmark {
+            url: "https://example.com:8443/a?b=c#d".into(),
+            tags: vec!["rust".into(), "web".into()],
+            mirrors: Some(vec!["http://[::1]:3000/".into()]),
+        };
+        assert_eq!(errors(&good), "");
+
+        for bad in [
+            "example.com",
+            "ftp://example.com",
+            "https://",
+            "https://a b.com",
+            "javascript:alert(1)",
+            "https://exa mple.com/",
+        ] {
+            let bookmark = Bookmark {
+                url: bad.into(),
+                tags: vec![],
+                mirrors: None,
+            };
+            assert!(errors(&bookmark).contains("url"), "`{bad}` passed");
+        }
+
+        // Each element is reported by its position.
+        let bookmark = Bookmark {
+            url: "https://example.com".into(),
+            tags: vec!["ok".into(), " ".into(), "far-too-long".into()],
+            mirrors: Some(vec!["https://ok.example".into(), "nope".into()]),
+        };
+        let report = errors(&bookmark);
+        for field in ["tags.1", "tags.2", "mirrors.1"] {
+            assert!(report.contains(field), "{field} missing from {report}");
+        }
+        assert!(
+            !report.contains("tags.0") && !report.contains("mirrors.0"),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn a_url_field_is_documented_as_one() {
+        let mut components = rest_rs::openapi::Components::default();
+        let _ = Bookmark::schema(&mut components);
+        let document = format!("{components:?}");
+        assert!(
+            document.contains("\"format\": String(\"uri\")"),
+            "{document}"
+        );
+    }
+}
+
+mod audit_three {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Arc;
+
+    use rest_rs::prelude::*;
+    use serde::Deserialize;
+
+    #[derive(Debug, Deserialize, Validate)]
+    #[serde(rename_all = "camelCase")]
+    struct Renamed {
+        #[validate(length(min = 2))]
+        user_name: String,
+        #[serde(rename = "type")]
+        #[validate(not_blank)]
+        r#type: String,
+        #[validate(email)]
+        contact_email: String,
+        #[validate(nested, length(max = 1))]
+        by_region: HashMap<String, Box<Inner>>,
+    }
+
+    #[derive(Debug, Deserialize, Validate)]
+    struct Inner {
+        #[validate(range(min = 0.0, max = 1.0))]
+        ratio: f64,
+    }
+
+    #[test]
+    fn validation_errors_use_the_names_the_client_sent() {
+        let input = Renamed {
+            user_name: "a".into(),
+            r#type: " ".into(),
+            contact_email: "a@b,c.d".into(),
+            by_region: HashMap::from([("eu".to_owned(), Box::new(Inner { ratio: 2.0 }))]),
+        };
+        let report = format!("{:?}", input.validate().unwrap_err());
+        for field in [
+            "\"userName\"",
+            "\"type\"",
+            "\"contactEmail\"",
+            "byRegion.eu.ratio",
+        ] {
+            assert!(report.contains(field), "{field} missing from {report}");
+        }
+        assert!(
+            !report.contains("user_name") && !report.contains("r#"),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn email_refuses_characters_that_split_a_mail_header() {
+        use rest_rs::validation::rules::email;
+        for bad in [
+            "\0@a.b",
+            "a@b,c.d",
+            "a;b@c.d",
+            "<x>@y.z",
+            "a\u{200b}@b.c",
+            "a@-.-",
+            "a@b",
+        ] {
+            assert!(email(bad).is_some(), "{bad:?} passed");
+        }
+        for good in [
+            "a@b.c",
+            "first.last+tag@sub.example.co.kr",
+            "한글@example.com",
+        ] {
+            assert!(email(good).is_none(), "{good:?} refused");
+        }
+    }
+
+    // --- overrides nothing asks for ---------------------------------
+
+    trait Repo: Send + Sync {
+        fn name(&self) -> &'static str;
+    }
+
+    static STARTED: AtomicU32 = AtomicU32::new(0);
+
+    struct RealRepo;
+
+    #[injectable]
+    impl RealRepo {
+        // A `Result` alias: the type decides, not its name.
+        fn new() -> Fallible<Self> {
+            Ok(Self)
+        }
+    }
+
+    type Fallible<T> = std::result::Result<T, Error>;
+
+    impl Repo for RealRepo {
+        fn name(&self) -> &'static str {
+            "real"
+        }
+    }
+
+    impl Lifecycle for RealRepo {
+        async fn on_start(&self) -> Result<()> {
+            STARTED.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    struct FakeRepo;
+
+    impl Repo for FakeRepo {
+        fn name(&self) -> &'static str {
+            "fake"
+        }
+    }
+
+    #[injectable]
+    struct Names {
+        repo: Arc<dyn Repo>,
+    }
+
+    #[controller("/names")]
+    impl Names {
+        #[get("/")]
+        async fn name(&self) -> &'static str {
+            self.repo.name()
+        }
+
+        #[cfg(any())]
+        #[get("/never")]
+        async fn never_compiled(&self) -> &'static str {
+            "unreachable"
+        }
+    }
+
+    // A bound implementation may have lifecycle hooks.
+    #[module(binds(dyn Repo => RealRepo), controllers(Names), lifecycle(RealRepo))]
+    struct NamesModule;
+
+    #[tokio::test]
+    async fn an_override_nothing_asks_for_is_an_error() {
+        // `T` is inferred as `FakeRepo`, which nothing injects.
+        let result = Application::builder::<NamesModule>()
+            .override_with(Arc::new(FakeRepo))
+            .create()
+            .await;
+        let message = result.err().expect("the mistake is reported").to_string();
+        assert!(
+            message.contains("FakeRepo") && message.contains("dyn Trait"),
+            "{message}"
+        );
+
+        let before = STARTED.load(Ordering::SeqCst);
+        let app = Application::builder::<NamesModule>()
+            .override_with::<dyn Repo>(Arc::new(FakeRepo))
+            .create()
+            .await
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(app.handle(Request::get("/names")).await.body_text(), "fake");
+        assert_eq!(
+            STARTED.load(Ordering::SeqCst),
+            before,
+            "the real one never started"
+        );
+        assert_eq!(
+            app.handle(Request::get("/names/never")).await.status,
+            StatusCode::NOT_FOUND
+        );
+
+        let app = Application::create::<NamesModule>()
+            .await
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(app.handle(Request::get("/names")).await.body_text(), "real");
+        assert_eq!(STARTED.load(Ordering::SeqCst), before + 1);
+    }
+
+    // --- conflicting routes are found by `create` --------------------
+
+    #[injectable]
+    struct Twice {}
+
+    #[controller("/twice")]
+    impl Twice {
+        #[get("/{id}")]
+        async fn by_id(&self, #[param("id")] _id: String) {}
+
+        #[get("/{name}")]
+        async fn by_name(&self, #[param("name")] _name: String) {}
+    }
+
+    #[module(controllers(Twice))]
+    struct TwiceModule;
+
+    #[tokio::test]
+    async fn conflicting_routes_fail_at_create() {
+        let message = Application::create::<TwiceModule>()
+            .await
+            .err()
+            .expect("the conflict is reported")
+            .to_string();
+        assert!(message.contains("/twice/{name}"), "{message}");
+    }
+}

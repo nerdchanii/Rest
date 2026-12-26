@@ -202,7 +202,10 @@ impl Aspect for Transactional {
 
 - 에러 횟수 집계, 실패 시 알림, 커밋/롤백 같은 애스펙트를 이 방식으로 만듭니다.
 - `Result`가 아닌 타입을 반환하는 메서드는 항상 `false`입니다.
-- 트랜잭션 핸들을 본문에 전달하는 방법(예: task-local)은 DB 라이브러리 쪽에서 정해야 합니다. Rest.rs는 DB 연동을 내장하지 않았습니다.
+- 실제 DB 트랜잭션은 직접 만들 필요가 없습니다. `sqlx` 기능의 `#[transactional(self.db)]`를 씁니다. ([데이터베이스](18-database.md))
+- 애스펙트와 함께 쓸 때는 `#[around(..)]`를 `#[transactional(..)]` 위에 적습니다. 애스펙트가 롤백된 `Err`까지 봅니다.
+- 반환 타입 안쪽에 `impl Trait`가 있는 메서드(`Result<impl Iterator>`)에는 `#[around]`를 쓸 수 없습니다. 타입 이름을 적거나 `Box<dyn ..>`로 바꿉니다.
+- `#[around(self.field)]`는 `&self` 메서드에서 씁니다.
 
 ## 재시도
 

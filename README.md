@@ -214,7 +214,7 @@ rest new shop --rest-rs-git https://github.com/nerdchanii/rest
 기본 설치에는 들어가지 않습니다. 필요한 것만 켭니다.
 
 ```toml
-rest-rs = { version = "0.1", features = ["auth", "sqlx", "ws"] }
+rest-rs = { git = "https://github.com/nerdchanii/Rest", features = ["auth", "sqlx", "ws"] }
 ```
 
 | feature | 내용 | 문서 |
@@ -230,7 +230,7 @@ rest-rs = { version = "0.1", features = ["auth", "sqlx", "ws"] }
 
 - 요청마다 새 인스턴스가 만들어지는 provider (요청별 값은 `#[from]`, `#[extract]`로 받습니다)
 - JWKS 자동 다운로드, 비대칭 키 토큰 발급
-- 직접 정의하는 히스토그램, 분산 추적 연동
+- 분산 추적 연동
 - CLI의 가드·리포지토리 생성기, 문서 사이트
 - 인증서 자동 갱신, mTLS
 - OpenAPI의 에러 상태 코드별 응답

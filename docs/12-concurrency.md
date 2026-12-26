@@ -103,7 +103,7 @@ Application::create::<AppModule>()
 | `middleware::concurrency_limit(n)` | 즉시 `503` + `retry-after: 1` | 제한 없음 |
 | `Server::max_connections(n)` | 새 연결이 OS 대기열에서 기다림 | 제한 없음 |
 | `middleware::timeout(d)` | 응답을 만들 때까지의 시간. 넘으면 `503`. 스트리밍 본문은 포함하지 않음 | 제한 없음 |
-| `Server::write_timeout(d)` | 클라이언트가 응답을 받지 않으면 연결 종료 | 60초 |
+| `Server::write_timeout(d)` | 클라이언트가 응답을 받지 않으면 연결 종료. HTTP/2는 스트림 단위로도 적용 | 60초 |
 | `middleware::rate_limit(..)` | 클라이언트별 `429` | 제한 없음 |
 | `Router::body_limit(bytes)` | `413` | 2 MiB |
 | `Server::body_read_timeout(d)` | 본문 전송이 멈추면 `408` | 30초 |

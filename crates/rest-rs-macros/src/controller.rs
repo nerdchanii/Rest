@@ -1,5 +1,5 @@
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
+use quote::{format_ident, quote, quote_spanned};
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
@@ -83,8 +83,34 @@ enum Source {
 }
 
 pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
-    let mut args: Args = syn::parse2(attr)?;
-    let mut item: ItemImpl = syn::parse2(item)?;
+    let args: Args = syn::parse2(attr)?;
+    let item: ItemImpl = syn::parse2(item)?;
+    let self_ty = item.self_ty.clone();
+    let generic = item.trait_.is_some() || !item.generics.params.is_empty();
+    match expand_impl(args, item) {
+        Ok(tokens) => Ok(tokens),
+        // Report the mistake once: without this stub the module would add
+        // "`X` is not a controller", which sends the reader the wrong way.
+        Err(error) if !generic => {
+            let error = error.to_compile_error();
+            Ok(quote! {
+                #error
+                impl<__M: 'static> ::rest_rs::Controller<__M> for #self_ty {
+                    async fn mount(
+                        _: ::std::sync::Arc<Self>,
+                        _: &mut ::rest_rs::Container,
+                        _: &mut ::rest_rs::Router,
+                    ) -> ::rest_rs::Result<()> {
+                        ::rest_rs::Result::Ok(())
+                    }
+                }
+            })
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn expand_impl(mut args: Args, mut item: ItemImpl) -> Result<TokenStream> {
     if let Type::Path(path) = &*item.self_ty {
         if let Some(segment) = path.path.segments.last() {
             args.tag = segment.ident.to_string();
@@ -180,6 +206,12 @@ fn expand_route(
             kept.push(attr);
         }
     }
+    // A handler compiled only under some `#[cfg]` is only mounted under it.
+    let conditions: Vec<Attribute> = kept
+        .iter()
+        .filter(|attr: &&Attribute| attr.path().is_ident("cfg"))
+        .cloned()
+        .collect();
     function.attrs = kept;
 
     let Some((method, path_lit)) = route else {
@@ -320,7 +352,10 @@ fn expand_route(
                 }
                 has_body = true;
                 let check = validate(enabled);
-                extract.push(quote!(let #var: #ty = __req.json().await?; #check));
+                // Spanned to the type, so a missing `Deserialize` or
+                // `Validate` is reported on the argument.
+                extract
+                    .push(quote_spanned!(ty.span()=> let #var: #ty = __req.json().await?; #check));
                 doc_body = probe(ty);
                 call_args.push(quote!(#var));
             }
@@ -443,6 +478,7 @@ fn expand_route(
     };
 
     Ok(Some(quote! {
+        #(#conditions)*
         {
             let __this = __this.clone();
             __container.add_operation(::rest_rs::openapi::Operation {
@@ -548,7 +584,10 @@ fn take_source(attrs: &mut Vec<Attribute>, pat: &Pat, ty: &Type) -> Result<Sourc
     if let Some(source) = source {
         return Ok(source);
     }
-    let is_request = matches!(ty, Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == "Request"));
+    // `Request`, `rest_rs::Request`, `prelude::Request`; not `dto::Request`.
+    let is_request = matches!(ty, Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == "Request")
+        && (path.path.segments.len() == 1
+            || path.path.segments.iter().any(|segment| segment.ident == "rest_rs" || segment.ident == "rest_rs_http")));
     if is_request {
         return Ok(Source::Request);
     }

@@ -2,7 +2,7 @@ use std::future::Future;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use rest_rs_http::{App, IntoResponse, Next, Request, Result, Router, Server};
+use rest_rs_http::{App, Error, IntoResponse, Next, Request, Result, Router, Server};
 use tokio::net::ToSocketAddrs;
 
 use crate::container::LifecycleHook;
@@ -144,8 +144,11 @@ impl Application {
     /// Serve until Ctrl-C or `SIGTERM`, let in-flight requests finish, then
     /// run the `on_shutdown` lifecycle hooks (last registered first).
     pub async fn listen(self, addr: impl ToSocketAddrs) -> Result<()> {
-        let app = self.router.build()?;
-        let served = (self.configure_server)(Server::new(app)).listen(addr).await;
+        let served = match self.router.build() {
+            Ok(app) => (self.configure_server)(Server::new(app)).listen(addr).await,
+            // What `on_start` opened is still released.
+            Err(error) => Err(error),
+        };
         for hook in self.hooks.iter().rev() {
             hook.shutdown().await;
         }
@@ -181,6 +184,14 @@ impl<M: Module> ApplicationBuilder<M> {
     pub async fn create(mut self) -> Result<Application> {
         let mut router = Router::new();
         M::register(&mut self.container, &mut router).await?;
+        router.check()?;
+        if let Some(unused) = self.container.unused_overrides().first() {
+            return Err(Error::internal(format!(
+                "the override for `{unused}` is never injected: nothing in the application \
+                 asks for that type. To replace a trait binding, name the trait: \
+                 `override_with::<dyn Trait>(Arc::new(..))`"
+            )));
+        }
         let hooks = self.container.take_hooks();
         let operations = self.container.take_operations();
         for (started, hook) in hooks.iter().enumerate() {

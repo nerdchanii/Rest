@@ -31,7 +31,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
     let block = &function.block;
     function.block = syn::parse2(quote! {
         {
-            (#db).transaction(async move #block).await
+            (#db).transaction(::rest_rs::__private::returns_result(async move #block)).await
         }
     })?;
     Ok(quote!(#function))

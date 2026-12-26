@@ -3,7 +3,7 @@
 `sqlx` 기능(feature)을 켜고, 쓰는 드라이버로 sqlx를 직접 추가합니다.
 
 ```toml
-rest-rs = { version = "0.1", features = ["sqlx"] }
+rest-rs = { git = "https://github.com/nerdchanii/Rest", features = ["sqlx"] }
 sqlx = { version = "0.8", features = ["runtime-tokio", "postgres"] }
 ```
 
@@ -29,6 +29,7 @@ impl DbSettings for AppConfig {
 }
 
 #[module(
+    imports(ConfigModule::{AppConfig}),   // 가져온 인스턴스를 그대로 바인딩
     providers(Db<Postgres>),
     binds(dyn DbSettings => AppConfig),
     exports(Db<Postgres>)
@@ -74,6 +75,8 @@ impl AccountRepository {
 - **값은 항상 `.bind()`로 넣습니다.** 문자열로 SQL을 조립하면 SQL 인젝션이 생깁니다.
 
 ## 트랜잭션
+
+`#[transactional]`은 `rest_rs::prelude::*`에 들어 있습니다(`sqlx` 기능을 켰을 때).
 
 ```rust
 #[injectable]
@@ -143,6 +146,21 @@ async fn ready(&self) -> Report {
 
 ## 테스트
 
-- SQLite 파일이나 테스트용 DB에 연결한 `Db`를 만들어 `override_with(Arc::new(db))`로 넣습니다.
+- 가장 쉬운 방법은 설정을 교체하는 것입니다. 테스트마다 임시 파일을 가리키는 `AppConfig`를 넣으면 `Db`는 평소대로 만들어집니다.
+
+```rust
+let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.db"));
+let _ = std::fs::remove_file(&path);
+let config = AppConfig {
+    database_url: format!("sqlite://{}?mode=rwc", path.display()),   // mode=rwc: 파일이 없으면 만듦
+    ..AppConfig::for_tests()
+};
+let app = Application::builder::<AppModule>()
+    .override_with::<AppConfig>(Arc::new(config))
+    .create()
+    .await?;
+```
+
+- 테이블은 `Lifecycle::on_start`에서 `CREATE TABLE IF NOT EXISTS ..`로 만들거나 `sqlx::migrate!`를 씁니다. 전체 예는 `examples/blog`에 있습니다.
 - `sqlite::memory:`는 연결마다 다른 DB가 되므로 풀과 함께 쓰지 않습니다. 임시 파일을 씁니다.
 - 리포지토리를 트레이트로 두고 가짜 구현을 바인딩하면 DB 없이 서비스 로직을 테스트할 수 있습니다([테스트](09-testing.md)).

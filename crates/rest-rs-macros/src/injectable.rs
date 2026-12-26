@@ -36,6 +36,17 @@ fn for_struct(item: ItemStruct) -> Result<TokenStream> {
         Fields::Unit => {}
         Fields::Named(fields) => {
             for field in &fields.named {
+                if let Some(attr) = field
+                    .attrs
+                    .iter()
+                    .find(|attr| attr.path().is_ident("cfg") || attr.path().is_ident("cfg_attr"))
+                {
+                    return Err(Error::new(
+                        attr.span(),
+                        "a field of an `#[injectable]` struct cannot be conditional; \
+                         put `#[injectable]` on an `impl` block with a `new` constructor instead",
+                    ));
+                }
                 let dep = arc_inner(&field.ty).ok_or_else(|| {
                     Error::new(
                         field.ty.span(),
@@ -115,26 +126,16 @@ fn for_impl(item: ItemImpl) -> Result<TokenStream> {
         .map(|i| format_ident!("__dep_{i}"))
         .collect();
     let dot_await = constructor.sig.asyncness.map(|_| quote!(.await));
-    let returns_result = match &constructor.sig.output {
-        ReturnType::Type(_, ty) => match &**ty {
-            Type::Path(path) => path
-                .path
-                .segments
-                .last()
-                .is_some_and(|segment| segment.ident == "Result"),
-            _ => false,
-        },
-        ReturnType::Default => {
-            return Err(Error::new(
-                constructor.sig.span(),
-                "`new` must return `Self` or `Result<Self>`",
-            ));
-        }
-    };
-    let built = if returns_result {
-        quote!(Self::new(#(#vars),*) #dot_await .map_err(::rest_rs::Error::from))
-    } else {
-        quote!(::rest_rs::Result::Ok(Self::new(#(#vars),*) #dot_await))
+    if matches!(&constructor.sig.output, ReturnType::Default) {
+        return Err(Error::new(
+            constructor.sig.span(),
+            "`new` must return `Self` or `Result<Self>`",
+        ));
+    }
+    // `Self` or any `Result<Self, E>`, whatever the alias is called: the
+    // type decides, not its name.
+    let built = quote! {
+        ::rest_rs::__private::Built::<Self>::built(Self::new(#(#vars),*) #dot_await)
     };
 
     let self_ty = &item.self_ty;

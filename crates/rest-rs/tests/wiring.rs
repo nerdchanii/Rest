@@ -142,10 +142,9 @@ pub struct DuplicateModule;
 
 #[tokio::test]
 async fn conflicting_routes_fail_at_startup() {
+    // Found by `create`, so a test that only boots the application sees it.
     let error = Application::create::<DuplicateModule>()
         .await
-        .unwrap()
-        .build()
         .err()
         .expect("conflict");
     assert!(format!("{error:?}").contains("invalid route"), "{error:?}");
@@ -189,4 +188,62 @@ async fn failing_on_start_fails_at_startup() {
         text.contains("`on_start` of") && text.contains("migration 7 failed"),
         "{text}"
     );
+}
+
+/// Binding a trait to a type imported from another module must hand out
+/// that module's instance, not build a second one.
+mod bound_imports {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Arc;
+
+    use rest_rs::prelude::*;
+
+    static BUILT: AtomicU32 = AtomicU32::new(0);
+
+    pub trait Settings: Send + Sync {
+        fn id(&self) -> u32;
+    }
+
+    pub struct Config {
+        id: u32,
+    }
+
+    #[injectable]
+    impl Config {
+        fn new() -> Self {
+            Self {
+                id: BUILT.fetch_add(1, Ordering::SeqCst),
+            }
+        }
+    }
+
+    impl Settings for Config {
+        fn id(&self) -> u32 {
+            self.id
+        }
+    }
+
+    #[module(providers(Config), exports(Config))]
+    pub struct ConfigModule;
+
+    #[injectable]
+    pub struct Consumer {
+        config: Arc<Config>,
+        settings: Arc<dyn Settings>,
+    }
+
+    #[module(
+        imports(ConfigModule::{Config}),
+        providers(Consumer),
+        binds(dyn Settings => Config),
+    )]
+    pub struct AppModule;
+
+    #[tokio::test]
+    async fn a_trait_bound_to_an_imported_type_shares_its_instance() {
+        let mut app = Application::create::<AppModule>().await.unwrap();
+        let consumer = app.provider::<AppModule, Consumer>().await.unwrap();
+        assert_eq!(BUILT.load(Ordering::SeqCst), 1, "the config was built once");
+        assert_eq!(consumer.config.id, consumer.settings.id());
+    }
 }

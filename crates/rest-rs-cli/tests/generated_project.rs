@@ -61,7 +61,28 @@ fn a_generated_project_builds_and_passes_its_tests() {
         output.status.success(),
         "the generated project does not pass `cargo test`:\n{log}"
     );
-    // 2 tests from `new`, 2 for each of the two resources.
+    // 3 tests from `new`, 3 for each of the two resources.
     assert!(log.matches("test result: ok").count() >= 3, "{log}");
+
+    // What the generated AGENTS.md asks for before finishing must already
+    // hold for a fresh project: formatted, and free of lint warnings.
+    for arguments in [
+        &["fmt", "--check"][..],
+        &["clippy", "--quiet", "--all-targets", "--", "-D", "warnings"][..],
+    ] {
+        let output = Command::new(env!("CARGO"))
+            .args(arguments)
+            .current_dir(&project)
+            .env("CARGO_TARGET_DIR", &target)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "`cargo {}` fails on a freshly generated project:\n{}{}",
+            arguments.join(" "),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
     let _ = std::fs::remove_dir_all(&directory);
 }

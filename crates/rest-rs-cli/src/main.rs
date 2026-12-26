@@ -127,6 +127,12 @@ fn new_project(directory: &Path, raw_name: &str, options: &[&str]) -> Result<Str
     for (path, content) in &files {
         write_new(&root.join(path), content)?;
     }
+    format(
+        &files
+            .iter()
+            .map(|(path, _)| root.join(path))
+            .collect::<Vec<_>>(),
+    );
     Ok(format!(
         "Created `{package}` ({} files).\n\nNext:\n    cd {package}\n    rest generate resource <name>\n    cargo run",
         files.len()
@@ -159,6 +165,10 @@ fn generate(directory: &Path, raw_name: &str, kind: Kind) -> Result<String, Stri
         Kind::Resource => vec![
             (folder.join("mod.rs"), templates::RESOURCE_MOD_RS),
             (folder.join("dto.rs"), templates::RESOURCE_DTO_RS),
+            (
+                folder.join("repository.rs"),
+                templates::RESOURCE_REPOSITORY_RS,
+            ),
             (folder.join("service.rs"), templates::RESOURCE_SERVICE_RS),
             (
                 folder.join("controller.rs"),
@@ -179,10 +189,12 @@ fn generate(directory: &Path, raw_name: &str, kind: Kind) -> Result<String, Stri
         ));
     }
     let mut written = Vec::new();
+    let mut created = vec![lib_path.clone()];
     for (path, template) in files {
         let content =
             templates::render(template, &name).replace("{{package}}", &package.replace('-', "_"));
         write_new(&path, &content)?;
+        created.push(path.clone());
         written.push(
             path.strip_prefix(directory)
                 .unwrap_or(&path)
@@ -202,6 +214,7 @@ fn generate(directory: &Path, raw_name: &str, kind: Kind) -> Result<String, Stri
             name.snake, name.snake, name.pascal
         )),
     }
+    format(&created);
     if matches!(kind, Kind::Resource) {
         message.push_str(&format!(
             "\n\nRoutes: /{}  (see them at /docs when the app runs)",
@@ -255,6 +268,25 @@ fn package_name(directory: &Path) -> Result<String, String> {
 }
 
 /// Write a file that must not exist yet, creating its folders.
+/// Format generated Rust files the way `cargo fmt` would. How a template
+/// wraps depends on the length of the name put into it, so this cannot be
+/// done ahead of time. Without `rustfmt` the files are left as written.
+fn format(paths: &[PathBuf]) {
+    let rust: Vec<&PathBuf> = paths
+        .iter()
+        .filter(|path| path.extension().is_some_and(|extension| extension == "rs"))
+        .collect();
+    if rust.is_empty() {
+        return;
+    }
+    let _ = std::process::Command::new("rustfmt")
+        .args(["--edition", "2021"])
+        .args(rust)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
 fn write_new(path: &Path, content: &str) -> Result<(), String> {
     if path.exists() {
         return Err(format!(
@@ -312,24 +344,25 @@ mod tests {
             .contains("name = \"my-shop\""));
         assert!(fs::read_to_string(root.join("src/main.rs"))
             .unwrap()
-            .contains("use my_shop::AppModule;"));
+            .contains("use my_shop::{configure, AppModule};"));
 
         run(&args("g resource order-item"), &root).unwrap();
         run(&args("generate module billing"), &root).unwrap();
         let lib = fs::read_to_string(root.join("src/lib.rs")).unwrap();
+        for declaration in ["pub mod health;", "pub mod order_item;", "pub mod billing;"] {
+            assert!(lib.contains(declaration), "{lib}");
+        }
+        // rustfmt decides the line breaks; the order is what matters.
+        let compact: String = lib.split_whitespace().collect();
         assert!(
-            lib.contains("pub mod health;\npub mod order_item;\npub mod billing;"),
-            "{lib}"
-        );
-        assert!(
-            lib.contains("imports(crate::billing::BillingModule, crate::order_item::OrderItemModule, ConfigModule, HealthModule)"),
+            compact.contains("imports(crate::billing::BillingModule,crate::order_item::OrderItemModule,HealthModule"),
             "{lib}"
         );
         let controller = fs::read_to_string(root.join("src/order_item/controller.rs")).unwrap();
         assert!(controller.contains("#[controller(\"/order-items\")]"));
         assert!(fs::read_to_string(root.join("tests/order_item.rs"))
             .unwrap()
-            .contains("use my_shop::AppModule;"));
+            .contains("use my_shop::{configure, AppModule};"));
 
         // Nothing is ever overwritten.
         assert!(run(&args("g resource order-item"), &root)

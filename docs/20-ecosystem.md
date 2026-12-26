@@ -80,8 +80,8 @@ rest generate resource product
 ## Redis 연동: `rest-rs-redis`
 
 ```toml
-rest-rs = { version = "0.1", features = ["auth"] }
-rest-rs-redis = "0.1"
+rest-rs = { git = "https://github.com/nerdchanii/Rest", features = ["auth"] }
+rest-rs-redis = { git = "https://github.com/nerdchanii/Rest" }
 ```
 
 ### 연결
@@ -95,7 +95,12 @@ impl RedisSettings for AppConfig {
     }
 }
 
-#[module(providers(Redis), binds(dyn RedisSettings => AppConfig), exports(Redis))]
+#[module(
+    imports(ConfigModule::{AppConfig}),            // 가져온 인스턴스를 그대로 바인딩
+    providers(Redis),
+    binds(dyn RedisSettings => AppConfig),
+    exports(Redis),
+)]
 pub struct RedisModule;
 ```
 

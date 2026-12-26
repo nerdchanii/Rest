@@ -115,8 +115,50 @@ async fn sessions_are_shared_and_expire() {
         sessions.load::<Login>(&request).await.unwrap(),
         Some(Login { user: "ada".into() })
     );
+    // Updating keeps the session; after it has ended, updating must not
+    // bring it back (a logout racing with another request).
+    assert!(sessions
+        .update(
+            &request,
+            &Login {
+                user: "ada2".into()
+            }
+        )
+        .await
+        .unwrap());
+    assert_eq!(
+        sessions.load::<Login>(&request).await.unwrap(),
+        Some(Login {
+            user: "ada2".into()
+        })
+    );
     let _ = sessions.end(&request).await.unwrap();
     assert_eq!(sessions.load::<Login>(&request).await.unwrap(), None);
+    assert!(!sessions
+        .update(
+            &request,
+            &Login {
+                user: "ghost".into()
+            }
+        )
+        .await
+        .unwrap());
+    assert_eq!(sessions.load::<Login>(&request).await.unwrap(), None);
+
+    // The store's own "only if it exists" step.
+    let store = RedisSessionStore::new(redis.clone()).prefix(prefix);
+    assert!(!store
+        .replace("never", "x".into(), Duration::from_secs(60))
+        .await
+        .unwrap());
+    assert_eq!(store.load("never").await.unwrap(), None);
+    // Durations beyond what Redis accepts are clamped, not refused.
+    store
+        .save("forever", "x".into(), Duration::MAX)
+        .await
+        .unwrap();
+    assert_eq!(store.load("forever").await.unwrap().as_deref(), Some("x"));
+    store.delete("forever").await.unwrap();
 }
 
 #[tokio::test]
