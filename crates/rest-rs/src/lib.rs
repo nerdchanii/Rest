@@ -59,6 +59,7 @@ mod container;
 pub mod db;
 pub mod env;
 pub mod openapi;
+pub mod page;
 pub mod schedule;
 pub mod validation;
 
@@ -98,6 +99,7 @@ pub type BootFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
 /// Everything an application file usually needs.
 pub mod prelude {
+    pub use crate::page::{Page, PageQuery};
     #[cfg(feature = "sqlx")]
     pub use crate::transactional;
     pub use crate::{

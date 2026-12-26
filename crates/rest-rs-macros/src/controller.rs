@@ -20,11 +20,57 @@ const SOURCES: [&str; 8] = [
 ];
 
 struct Args {
-    /// The controller's type name, used to group its routes.
-    tag: String,
+    /// The controller's type name: part of each operation id.
+    controller: String,
+    /// The group its routes are documented under: `tag = ".."`, or the
+    /// type name without its `Controller` suffix.
+    tag: Option<String>,
     prefix: LitStr,
-    guards: Vec<Type>,
-    interceptors: Vec<Type>,
+    guards: Vec<Hook>,
+    interceptors: Vec<Hook>,
+}
+
+/// A guard or interceptor: a provider the module supplies (`AuthGuard`),
+/// or a value written in place (`Roles::any(["admin"])`).
+#[derive(Clone)]
+enum Hook {
+    Provider(Type),
+    Value(syn::Expr),
+}
+
+impl Parse for Hook {
+    fn parse(input: ParseStream) -> Result<Self> {
+        let fork = input.fork();
+        if let Ok(ty) = fork.parse::<Type>() {
+            // `Roles::of(Admin)` reads as a type (like `Fn(A)`), but is a call.
+            let is_call = matches!(&ty, Type::Path(path) if path.path.segments.last().is_some_and(
+                |segment| matches!(segment.arguments, syn::PathArguments::Parenthesized(_))
+            ));
+            if !is_call && (fork.is_empty() || fork.peek(Token![,])) {
+                return Ok(Self::Provider(input.parse()?));
+            }
+        }
+        Ok(Self::Value(input.parse()?))
+    }
+}
+
+impl Hook {
+    fn provider(&self) -> Option<&Type> {
+        match self {
+            Self::Provider(ty) => Some(ty),
+            Self::Value(_) => None,
+        }
+    }
+
+    /// The expression that yields the `Arc` of this hook at mount time.
+    fn resolve(&self) -> TokenStream {
+        match self {
+            Self::Provider(ty) => quote_spanned! {ty.span()=>
+                <__M as ::rest_rs::Has<#ty>>::resolve(__container).await?
+            },
+            Self::Value(value) => quote_spanned!(value.span()=> ::std::sync::Arc::new(#value)),
+        }
+    }
 }
 
 impl Parse for Args {
@@ -35,15 +81,21 @@ impl Parse for Args {
         let prefix: LitStr = input.parse()?;
         let mut guards = Vec::new();
         let mut interceptors = Vec::new();
+        let mut tag = None;
         while input.peek(Token![,]) {
             input.parse::<Token![,]>()?;
             if input.is_empty() {
                 break;
             }
             let key: Ident = input.parse()?;
+            if key == "tag" {
+                input.parse::<Token![=]>()?;
+                tag = Some(input.parse::<LitStr>()?.value());
+                continue;
+            }
             let content;
             parenthesized!(content in input);
-            let types = Punctuated::<Type, Token![,]>::parse_terminated(&content)?;
+            let types = Punctuated::<Hook, Token![,]>::parse_terminated(&content)?;
             if key == "guard" {
                 guards.extend(types);
             } else if key == "intercept" {
@@ -51,12 +103,13 @@ impl Parse for Args {
             } else {
                 return Err(Error::new(
                     key.span(),
-                    "unknown controller option; expected `guard(...)` or `intercept(...)`",
+                    "unknown controller option; expected `guard(...)`, `intercept(...)` or `tag = \"..\"`",
                 ));
             }
         }
         Ok(Self {
-            tag: String::new(),
+            controller: String::new(),
+            tag,
             prefix,
             guards,
             interceptors,
@@ -113,7 +166,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
 fn expand_impl(mut args: Args, mut item: ItemImpl) -> Result<TokenStream> {
     if let Type::Path(path) = &*item.self_ty {
         if let Some(segment) = path.path.segments.last() {
-            args.tag = segment.ident.to_string();
+            args.controller = segment.ident.to_string();
         }
     }
     if item.trait_.is_some() || !item.generics.params.is_empty() {
@@ -130,6 +183,7 @@ fn expand_impl(mut args: Args, mut item: ItemImpl) -> Result<TokenStream> {
         .guards
         .iter()
         .chain(&args.interceptors)
+        .filter_map(Hook::provider)
         .cloned()
         .collect();
     for member in &mut item.items {
@@ -171,6 +225,7 @@ fn expand_route(
     let mut interceptors = args.interceptors.clone();
     let mut kept = Vec::new();
     let mut status: Option<u16> = None;
+    let mut hidden = false;
     for attr in std::mem::take(&mut function.attrs) {
         if let Some((_, method)) = METHODS.iter().find(|(name, _)| attr.path().is_ident(name)) {
             if route.is_some() {
@@ -185,8 +240,8 @@ fn expand_route(
             };
             route = Some((method, path));
         } else if attr.path().is_ident("guard") {
-            let extra = attr.parse_args_with(Punctuated::<Type, Token![,]>::parse_terminated)?;
-            needed.extend(extra.iter().cloned());
+            let extra = attr.parse_args_with(Punctuated::<Hook, Token![,]>::parse_terminated)?;
+            needed.extend(extra.iter().filter_map(Hook::provider).cloned());
             guards.extend(extra);
         } else if attr.path().is_ident("status") {
             let literal = attr.parse_args::<syn::LitInt>()?;
@@ -198,9 +253,11 @@ fn expand_route(
                 ));
             }
             status = Some(code);
+        } else if attr.path().is_ident("hidden") {
+            hidden = true;
         } else if attr.path().is_ident("intercept") {
-            let extra = attr.parse_args_with(Punctuated::<Type, Token![,]>::parse_terminated)?;
-            needed.extend(extra.iter().cloned());
+            let extra = attr.parse_args_with(Punctuated::<Hook, Token![,]>::parse_terminated)?;
+            needed.extend(extra.iter().filter_map(Hook::provider).cloned());
             interceptors.extend(extra);
         } else {
             kept.push(attr);
@@ -252,6 +309,7 @@ fn expand_route(
     let mut call_args = Vec::new();
     let mut bound_params = Vec::new();
     let mut has_body = false;
+    let mut validated = false;
     let mut has_request = false;
 
     for (index, arg) in function.sig.inputs.iter_mut().enumerate().skip(1) {
@@ -280,6 +338,7 @@ fn expand_route(
                 call_args.push(quote!(#var));
             }
             Source::Query { validate: enabled } => {
+                validated |= enabled;
                 let check = validate(enabled);
                 extract.push(quote!(let #var: #ty = __req.query()?; #check));
                 doc_query = probe(ty);
@@ -351,6 +410,7 @@ fn expand_route(
                     ));
                 }
                 has_body = true;
+                validated |= enabled;
                 let check = validate(enabled);
                 // Spanned to the type, so a missing `Deserialize` or
                 // `Validate` is reported on the argument.
@@ -406,7 +466,17 @@ fn expand_route(
     let operation_id = function.sig.ident.to_string();
     let method_name = method;
     let guarded = !guards.is_empty();
-    let tag = &args.tag;
+    let controller = &args.controller;
+    let tag = args.tag.clone().unwrap_or_else(|| {
+        let short = controller.strip_suffix("Controller").unwrap_or(controller);
+        if short.is_empty() {
+            controller.clone()
+        } else {
+            short.to_owned()
+        }
+    });
+    let resolve_guards = guards.iter().map(Hook::resolve);
+    let resolve_interceptors = interceptors.iter().map(Hook::resolve);
 
     let name = &function.sig.ident;
     let method = format_ident!("{method}");
@@ -485,7 +555,10 @@ fn expand_route(
                 method: #method_name,
                 path: #path,
                 id: #operation_id,
+                controller: #controller,
                 tag: #tag,
+                validated: #validated,
+                hidden: #hidden,
                 docs: #docs,
                 parameters: ::std::vec![#(#doc_parameters),*],
                 query: #doc_query,
@@ -494,8 +567,8 @@ fn expand_route(
                 status: #doc_status,
                 guarded: #guarded,
             });
-            #(let #guard_vars = <__M as ::rest_rs::Has<#guards>>::resolve(__container).await?;)*
-            #(let #interceptor_vars = <__M as ::rest_rs::Has<#interceptors>>::resolve(__container).await?;)*
+            #(let #guard_vars = #resolve_guards;)*
+            #(let #interceptor_vars = #resolve_interceptors;)*
             __router.add(::rest_rs::Method::#method, #path, move |mut __req: ::rest_rs::Request| {
                 let __this = __this.clone();
                 #(let #guard_vars = #guard_vars.clone();)*

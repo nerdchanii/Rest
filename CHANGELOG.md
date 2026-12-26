@@ -4,6 +4,14 @@ All notable changes are listed here. Versions follow [semantic versioning](https
 
 ## Unreleased
 
+### Shipping readiness
+
+- Added: guards and interceptors with arguments, written in place: `#[guard(AuthGuard, Roles(&["admin"]))]`.
+- Added: `Page<T>` and `PageQuery` for paged lists.
+- Added: OpenAPI documents the expected failures per route (`400`, `401`, `403`, `422`), `tag = ".."` on a controller, and `#[hidden]` routes. The default tag drops the `Controller` suffix.
+- Every crate packages and builds from its published form; licence files are included in each.
+- CI: each feature on its own, packaging, macOS and Windows, and `cargo deny` (vulnerabilities, licences, sources).
+
 ### Latest round
 
 - Fixed: `binds(dyn Trait => Impl)` built a second instance of `Impl` when the module imported it. The imported instance is now used.

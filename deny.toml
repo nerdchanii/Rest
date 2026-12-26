@@ -1,0 +1,44 @@
+# Checked in CI with `cargo deny check`: known vulnerabilities, licences
+# and where dependencies come from.
+
+[advisories]
+version = 2
+yanked = "deny"
+# Both are reached only by this repository's own tests and examples, never
+# by an application that depends on the published crates, and both fixes
+# need a newer Rust than the minimum supported here (1.85).
+ignore = [
+    # `time`, via `rcgen`, which makes certificates for the TLS tests.
+    # Fixed in time 0.3.47 (Rust 1.88).
+    { id = "RUSTSEC-2026-0009", reason = "test-only: certificate generation for the TLS tests" },
+    # Bundled SQLite, used by the tests and the blog example. Needs a
+    # crafted database file on local disk. Fixed with sqlx 0.9 (Rust 1.94).
+    { id = "RUSTSEC-2026-0459", reason = "tests and examples only; sqlx 0.8 cannot take the fixed version" },
+]
+
+[licenses]
+version = 2
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    "BSL-1.0",
+    "OpenSSL",
+]
+
+[licenses.private]
+# The examples are not published.
+ignore = true
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

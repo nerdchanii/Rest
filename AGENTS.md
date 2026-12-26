@@ -75,6 +75,8 @@ rest generate resource product
 | `#[from(self.tokens)] user: CurrentUser` | 주입된 provider(`Provide<T>`)가 만든 값 |
 | `req: Request` | 요청 전체 |
 
+- 역할처럼 인자가 필요한 가드는 값으로 적는다: `#[guard(AuthGuard, Roles(&["admin"]))]`.
+- 목록은 `#[query(validate)] page: PageQuery`로 받고 `Json<Page<T>>`로 돌려준다.
 - 가드 안에서 앞 가드가 넣은 값은 `req.extension::<T>()` 또는 `req.require::<T>()?`로 읽는다.
 
 ## 가져오기

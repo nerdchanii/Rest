@@ -53,3 +53,47 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build on the minimum supported Rust version
         run: cargo build --workspace --all-features
+
+  features:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Every feature builds on its own
+        run: |
+          for features in "" ws tls tower; do
+            cargo check -p rest-rs-http --all-targets --features "$features"
+          done
+          for features in "" auth jwks sqlx ws tls tower; do
+            cargo check -p rest-rs --all-targets --features "$features"
+          done
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Every crate builds from what would be published
+        run: cargo package -p rest-rs-http -p rest-rs-macros -p rest-rs -p rest-rs-redis -p rest-rs-cli
+
+  platforms:
+    strategy:
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      RUSTFLAGS: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test the HTTP core and the framework
+        run: cargo test -p rest-rs-http -p rest-rs --all-features
+
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2

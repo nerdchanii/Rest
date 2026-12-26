@@ -97,6 +97,46 @@ impl AdminController {
 - 컨트롤러에 붙인 것이 먼저, 라우트에 붙인 것이 나중에 실행됩니다.
 - 자세한 내용은 [AOP](05-aop.md)에 있습니다.
 
+### 인자를 받는 가드
+
+타입 이름 대신 값을 적으면 주입받지 않고 그 자리에서 만든 가드를 씁니다. 역할 검사처럼 라우트마다 값이 다른 경우에 씁니다.
+
+```rust
+pub struct Roles(&'static [&'static str]);
+
+impl Guard for Roles {
+    async fn check(&self, req: &mut Request) -> Result<()> {
+        let user = req.require::<CurrentUser>()?;     // 앞의 AuthGuard가 넣은 값
+        if self.0.contains(&user.role.as_str()) { Ok(()) } else { Err(Error::forbidden("not allowed")) }
+    }
+}
+
+#[delete("/{id}")]
+#[guard(AuthGuard, Roles(&["admin", "editor"]))]
+async fn remove(&self, #[param] id: u64) -> Result<()> { /* ... */ }
+```
+
+- `AuthGuard`처럼 타입만 적으면 모듈이 주입하는 provider, `Roles(..)`·`Roles::any(..)`처럼 호출 형태면 값입니다.
+- 값 가드는 다른 provider를 주입받을 수 없습니다. 필요한 정보는 앞 가드가 요청에 넣어 둡니다.
+- `#[intercept(..)]`도 같은 방식으로 값을 받습니다.
+- 모든 라우트에 적용할 검사는 가드가 아니라 [미들웨어](05-aop.md)로 겁니다.
+
+## 페이지 목록
+
+```rust
+#[get("/")]
+async fn list(&self, #[query(validate)] page: PageQuery) -> Result<Json<Page<Todo>>> {
+    let total = self.todos.count().await?;
+    let items = self.todos.list(page.limit(), page.offset()).await?;
+    Ok(Json(Page::new(items, &page, total)))
+}
+```
+
+- 요청: `?page=2&per_page=20`. 둘 다 생략할 수 있고 기본값은 1쪽, 20개입니다.
+- `(validate)`를 붙이면 `page=0`과 `per_page`가 100을 넘는 요청은 `422`입니다.
+- 응답: `{ "items": [..], "page": 2, "per_page": 20, "total": 45, "total_pages": 3 }`
+- `page.limit()`과 `page.offset()`은 SQL의 `LIMIT`, `OFFSET`에 그대로 씁니다. `Page::map`으로 행을 DTO로 바꿉니다.
+
 ## 요청 범위 데이터
 
 가드가 넣고, 핸들러가 `#[ext]`로 받습니다. 뒤에 실행되는 가드나 인터셉터는 `req.extension::<T>()`(`Option<&T>`) 또는 `req.require::<T>()?`(없으면 `500`)로 읽습니다.

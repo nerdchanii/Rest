@@ -45,6 +45,14 @@ cargo test --workspace --all-features
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
 ```
 
+CI also builds every feature on its own, builds each crate from its
+packaged form (`cargo package`), runs the tests on macOS and Windows, and
+checks dependencies for known vulnerabilities and licences:
+
+```bash
+cargo deny check
+```
+
 ## What we look for
 
 1. **A test for every behaviour.** A bug fix comes with a test that fails without the fix.

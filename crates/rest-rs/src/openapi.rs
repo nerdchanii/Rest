@@ -231,7 +231,13 @@ pub struct Operation {
     pub method: &'static str,
     pub path: &'static str,
     pub id: &'static str,
+    /// The controller's type name.
+    pub controller: &'static str,
     pub tag: &'static str,
+    /// Whether a body or query is validated: such a route can answer `422`.
+    pub validated: bool,
+    /// Left out of the document: `#[hidden]`.
+    pub hidden: bool,
     /// The handler's doc comment.
     pub docs: &'static str,
     pub parameters: Vec<Parameter>,
@@ -284,7 +290,7 @@ pub(crate) fn document(info: &Info, operations: &[Operation]) -> Value {
         .insert("Error".to_owned(), error_schema());
 
     let mut paths: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
-    for operation in operations {
+    for operation in operations.iter().filter(|operation| !operation.hidden) {
         let (summary, description) = match operation.docs.split_once("\n\n") {
             Some((summary, rest)) => (summary, rest.trim()),
             None => (operation.docs, ""),
@@ -336,6 +342,34 @@ pub(crate) fn document(info: &Info, operations: &[Operation]) -> Value {
         };
         let mut responses = Map::new();
         responses.insert(operation.status.to_string(), success);
+        // The failures this route can be expected to answer with; anything
+        // else falls under `default`.
+        let takes_input = !operation.parameters.is_empty()
+            || operation.query.is_some()
+            || operation.body.is_some();
+        let failures = [
+            (
+                takes_input,
+                "400",
+                "The request could not be read: a malformed path, query, header or body",
+            ),
+            (operation.guarded, "401", "Not signed in"),
+            (operation.guarded, "403", "Signed in, but not allowed"),
+            (
+                operation.validated,
+                "422",
+                "The input broke a validation rule; `details` lists the fields",
+            ),
+        ];
+        for (_, status, description) in failures.iter().filter(|(applies, ..)| *applies) {
+            responses.insert(
+                (*status).to_owned(),
+                json!({
+                    "description": description,
+                    "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+                }),
+            );
+        }
         responses.insert(
             "default".to_owned(),
             json!({
@@ -344,7 +378,7 @@ pub(crate) fn document(info: &Info, operations: &[Operation]) -> Value {
             }),
         );
         let mut entry = json!({
-            "operationId": format!("{}_{}", operation.tag, operation.id),
+            "operationId": format!("{}_{}", operation.controller, operation.id),
             "tags": [operation.tag],
             "parameters": parameters,
             "responses": responses,

@@ -1118,7 +1118,7 @@ mod api_docs {
 
         let search = &document["paths"]["/books"]["get"];
         assert_eq!(search["operationId"], "BookController_search");
-        assert_eq!(search["tags"], json!(["BookController"]));
+        assert_eq!(search["tags"], json!(["Book"]));
         assert_eq!(search["summary"], "Search the catalogue.");
         assert_eq!(search["description"], "Matches titles and tags.");
         assert_eq!(
@@ -1732,5 +1732,221 @@ mod audit_three {
             .expect("the conflict is reported")
             .to_string();
         assert!(message.contains("/twice/{name}"), "{message}");
+    }
+}
+
+mod shipping {
+    use rest_rs::openapi::Info;
+    use rest_rs::prelude::*;
+    use serde::Serialize;
+    use serde_json::Value;
+
+    #[derive(Clone)]
+    struct Caller {
+        roles: Vec<&'static str>,
+    }
+
+    #[injectable]
+    struct SignIn {}
+
+    impl Guard for SignIn {
+        async fn check(&self, req: &mut Request) -> Result<()> {
+            let roles = match req.header("x-roles") {
+                Some(roles) => roles.split(',').map(|role| match role {
+                    "admin" => "admin",
+                    "editor" => "editor",
+                    _ => "reader",
+                }),
+                None => return Err(Error::unauthorized("sign in")),
+            };
+            let roles = roles.collect();
+            req.insert(Caller { roles });
+            Ok(())
+        }
+    }
+
+    /// A guard with arguments: written in place, not injected.
+    struct Roles(&'static [&'static str]);
+
+    impl Roles {
+        fn any(roles: &'static [&'static str]) -> Self {
+            Self(roles)
+        }
+    }
+
+    impl Guard for Roles {
+        async fn check(&self, req: &mut Request) -> Result<()> {
+            let caller = req.require::<Caller>()?;
+            if self.0.iter().any(|role| caller.roles.contains(role)) {
+                Ok(())
+            } else {
+                Err(Error::forbidden("not allowed"))
+            }
+        }
+    }
+
+    #[derive(Serialize, Schema)]
+    struct Article {
+        id: u32,
+    }
+
+    #[injectable]
+    struct Articles {}
+
+    #[controller("/articles", tag = "Articles", guard(SignIn))]
+    impl Articles {
+        /// List articles.
+        #[get("/")]
+        async fn list(&self, #[query(validate)] page: PageQuery) -> Json<Page<Article>> {
+            let all: Vec<u32> = (1..=45).collect();
+            let items = all
+                .into_iter()
+                .skip(page.offset() as usize)
+                .take(page.limit() as usize)
+                .map(|id| Article { id })
+                .collect();
+            Json(Page::new(items, &page, 45))
+        }
+
+        #[delete("/{id}")]
+        #[guard(Roles::any(&["admin", "editor"]))]
+        async fn remove(&self, #[param] id: u32) -> Result<()> {
+            let _ = id;
+            Ok(())
+        }
+
+        #[get("/internal")]
+        #[guard(Roles(&["admin"]))]
+        #[hidden]
+        async fn internal(&self) -> &'static str {
+            "internal"
+        }
+    }
+
+    #[module(providers(SignIn), controllers(Articles))]
+    struct ArticleModule;
+
+    #[tokio::test]
+    async fn guards_take_arguments() {
+        let app = Application::create::<ArticleModule>()
+            .await
+            .unwrap()
+            .build()
+            .unwrap();
+        let call = |method: Method, path: &'static str, roles: Option<&'static str>| {
+            let app = &app;
+            async move {
+                let mut req = Request::new(method, path);
+                if let Some(roles) = roles {
+                    req = req.with_header("x-roles", roles);
+                }
+                app.handle(req).await.status
+            }
+        };
+        assert_eq!(
+            call(Method::DELETE, "/articles/1", None).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            call(Method::DELETE, "/articles/1", Some("reader")).await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            call(Method::DELETE, "/articles/1", Some("editor")).await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            call(Method::GET, "/articles/internal", Some("editor")).await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            call(Method::GET, "/articles/internal", Some("reader,admin")).await,
+            StatusCode::OK
+        );
+    }
+
+    #[tokio::test]
+    async fn lists_are_paged() {
+        let app = Application::create::<ArticleModule>()
+            .await
+            .unwrap()
+            .build()
+            .unwrap();
+        let get =
+            |path: &'static str| app.handle(Request::get(path).with_header("x-roles", "reader"));
+
+        let first: Value = get("/articles").await.body_json().unwrap();
+        assert_eq!(first["items"].as_array().unwrap().len(), 20);
+        assert_eq!(
+            (
+                first["page"].as_u64(),
+                first["total"].as_u64(),
+                first["total_pages"].as_u64()
+            ),
+            (Some(1), Some(45), Some(3))
+        );
+
+        let last: Value = get("/articles?page=3&per_page=20")
+            .await
+            .body_json()
+            .unwrap();
+        assert_eq!(last["items"].as_array().unwrap().len(), 5);
+        assert_eq!(last["items"][0]["id"], 41);
+
+        for refused in [
+            "/articles?page=0",
+            "/articles?per_page=0",
+            "/articles?per_page=101",
+        ] {
+            assert_eq!(
+                get(refused).await.status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{refused}"
+            );
+        }
+        assert_eq!(
+            get("/articles?page=x").await.status,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[tokio::test]
+    async fn the_document_names_the_tag_the_failures_and_hides_what_is_hidden() {
+        let app = Application::create::<ArticleModule>().await.unwrap();
+        let document = app.openapi_document(&Info::new("Articles", "1.0.0"));
+        let paths = &document["paths"];
+        assert!(paths.get("/articles/internal").is_none(), "{paths}");
+
+        let list = &paths["/articles"]["get"];
+        assert_eq!(list["tags"], serde_json::json!(["Articles"]));
+        assert_eq!(list["operationId"], "Articles_list");
+        let responses = list["responses"].as_object().unwrap();
+        for status in ["200", "400", "401", "403", "422", "default"] {
+            assert!(
+                responses.contains_key(status),
+                "{status} missing: {responses:?}"
+            );
+        }
+        let items =
+            &responses["200"]["content"]["application/json"]["schema"]["properties"]["items"];
+        assert_eq!(items["type"], "array");
+        let names: Vec<&str> = list["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap())
+            .collect();
+        assert!(
+            names.contains(&"page") && names.contains(&"per_page"),
+            "{names:?}"
+        );
+
+        let remove = paths["/articles/{id}"]["delete"]["responses"]
+            .as_object()
+            .unwrap();
+        assert!(
+            remove.contains_key("403") && !remove.contains_key("422"),
+            "{remove:?}"
+        );
     }
 }
