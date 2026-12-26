@@ -28,7 +28,11 @@ pub trait SessionStore: Send + Sync + 'static {
 #[derive(Default)]
 pub struct MemorySessionStore {
     sessions: Mutex<HashMap<String, (String, Instant)>>,
+    last_sweep: Mutex<Option<Instant>>,
 }
+
+/// Expired sessions are swept at most this often.
+const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Past this many sessions, expired ones are swept on the next save.
 const SWEEP_THRESHOLD: usize = 10_000;
@@ -51,7 +55,16 @@ impl SessionStore for MemorySessionStore {
         let now = Instant::now();
         let mut sessions = self.lock();
         if sessions.len() >= SWEEP_THRESHOLD {
-            sessions.retain(|_, (_, expires)| *expires > now);
+            // Not on every save: with many live sessions each sweep is a
+            // full scan that removes nothing.
+            let mut last = self
+                .last_sweep
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if last.is_none_or(|at| now.duration_since(at) >= SWEEP_INTERVAL) {
+                sessions.retain(|_, (_, expires)| *expires > now);
+                *last = Some(now);
+            }
         }
         sessions.insert(id.to_owned(), (data, now + ttl));
         Ok(())
@@ -146,7 +159,13 @@ impl Sessions {
         }
     }
 
+    /// The name of the session cookie (default `session`).
+    ///
+    /// # Panics
+    /// If `name` is not a valid cookie name (letters, digits, `-`, `_`,
+    /// `.`) — here, at startup, rather than on the first login.
     pub fn cookie_name(mut self, name: &'static str) -> Self {
+        let _ = Cookie::new(name, "");
         self.cookie_name = name;
         self
     }
@@ -186,7 +205,9 @@ impl Sessions {
             return Ok(None);
         };
         match self.store.load(&id).await? {
-            Some(data) => Ok(Some(serde_json::from_str(&data)?)),
+            // Data that no longer fits `T` (saved by an older version of
+            // the application) is no session: the user logs in again.
+            Some(data) => Ok(serde_json::from_str(&data).ok()),
             None => Ok(None),
         }
     }

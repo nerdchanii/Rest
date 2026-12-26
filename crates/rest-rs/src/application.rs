@@ -80,6 +80,21 @@ impl Application {
         self
     }
 
+    /// Serve a Swagger UI page at `path` that shows the document served at
+    /// `spec_path` (the path given to [`Application::openapi`]).
+    ///
+    /// The page loads Swagger UI from the `unpkg.com` CDN, so the browser
+    /// needs internet access; nothing is bundled into your binary.
+    pub fn swagger_ui(mut self, path: &str, spec_path: &str) -> Self {
+        let page =
+            rest_rs_http::Bytes::from(crate::openapi::swagger_ui("API documentation", spec_path));
+        self.router = self.router.get(path, move |_req: Request| {
+            let response = rest_rs_http::Response::html(page.clone());
+            async move { response }
+        });
+        self
+    }
+
     /// The OpenAPI document as JSON, e.g. to write it to a file in a test.
     pub fn openapi_document(&self, info: &crate::openapi::Info) -> serde_json::Value {
         crate::openapi::document(info, &self.operations)
@@ -134,8 +149,14 @@ impl<M: Module> ApplicationBuilder<M> {
         M::register(&mut self.container, &mut router).await?;
         let hooks = self.container.take_hooks();
         let operations = self.container.take_operations();
-        for hook in &hooks {
-            hook.start().await?;
+        for (started, hook) in hooks.iter().enumerate() {
+            if let Err(error) = hook.start().await {
+                // Providers that did start get to release what they opened.
+                for hook in hooks[..started].iter().rev() {
+                    hook.shutdown().await;
+                }
+                return Err(error);
+            }
         }
         Ok(Application {
             router,

@@ -118,6 +118,7 @@ impl From<ValidationErrors> for Error {
 /// The rule functions used by the derive. Each returns the failure message, if any.
 pub mod rules {
     use super::Display;
+    use std::cmp::Ordering;
 
     /// Things with a length: text (in characters) and lists (in elements).
     pub trait Length {
@@ -164,9 +165,24 @@ pub mod rules {
         min: Option<T>,
         max: Option<T>,
     ) -> Option<String> {
+        // Written so that a value that cannot be compared (NaN) fails.
         match (min, max) {
-            (Some(min), _) if *value < min => Some(format!("must be at least {min}")),
-            (_, Some(max)) if *value > max => Some(format!("must be at most {max}")),
+            (Some(min), _)
+                if !matches!(
+                    value.partial_cmp(&min),
+                    Some(Ordering::Greater | Ordering::Equal)
+                ) =>
+            {
+                Some(format!("must be at least {min}"))
+            }
+            (_, Some(max))
+                if !matches!(
+                    value.partial_cmp(&max),
+                    Some(Ordering::Less | Ordering::Equal)
+                ) =>
+            {
+                Some(format!("must be at most {max}"))
+            }
             _ => None,
         }
     }

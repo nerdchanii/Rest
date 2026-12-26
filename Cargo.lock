@@ -986,6 +986,7 @@ dependencies = [
  "hmac",
  "rest-rs-http",
  "rest-rs-macros",
+ "ring",
  "serde",
  "serde_json",
  "sha2",

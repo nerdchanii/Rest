@@ -21,6 +21,7 @@ base64 = "0.22"
 getrandom = "0.3"
 hmac = "0.12"
 sha2 = "0.10"
+ring = "0.17"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio"] }
 bytes = "1"
 flate2 = "1"

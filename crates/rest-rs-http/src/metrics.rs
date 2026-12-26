@@ -55,6 +55,107 @@ struct Inner {
     /// Keyed by (method, route).
     series: Mutex<BTreeMap<(String, Arc<str>), Series>>,
     in_flight: AtomicI64,
+    /// Metrics the application defines, by name.
+    custom: Mutex<BTreeMap<String, Arc<Family>>>,
+}
+
+/// One application-defined metric and its labelled series.
+struct Family {
+    help: String,
+    kind: &'static str,
+    /// Keyed by the rendered label set (`plan="pro"`), empty for none.
+    series: Mutex<BTreeMap<String, Arc<AtomicI64>>>,
+}
+
+impl Family {
+    fn series(&self, labels: &[(&str, &str)]) -> Arc<AtomicI64> {
+        let key = labels
+            .iter()
+            .map(|(name, value)| format!("{}=\"{}\"", sanitize(name), escape(value)))
+            .collect::<Vec<_>>()
+            .join(",");
+        self.series
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(key)
+            .or_default()
+            .clone()
+    }
+}
+
+/// A number that only goes up: orders created, emails sent.
+///
+/// Cheap to clone. Get one from [`Metrics::counter`].
+#[derive(Clone)]
+pub struct Counter {
+    family: Arc<Family>,
+    value: Arc<AtomicI64>,
+}
+
+impl Counter {
+    pub fn inc(&self) {
+        self.add(1);
+    }
+
+    pub fn add(&self, amount: u64) {
+        self.value
+            .fetch_add(i64::try_from(amount).unwrap_or(i64::MAX), Ordering::Relaxed);
+    }
+
+    /// The same counter for one combination of label values.
+    ///
+    /// Every distinct combination is kept in memory forever: use values
+    /// from a small fixed set (a plan, a region), never user input or ids.
+    pub fn with(&self, labels: &[(&str, &str)]) -> Counter {
+        Counter {
+            family: self.family.clone(),
+            value: self.family.series(labels),
+        }
+    }
+
+    pub fn get(&self) -> u64 {
+        u64::try_from(self.value.load(Ordering::Relaxed)).unwrap_or(0)
+    }
+}
+
+/// A number that goes up and down: queue length, open connections.
+///
+/// Cheap to clone. Get one from [`Metrics::gauge`].
+#[derive(Clone)]
+pub struct Gauge {
+    family: Arc<Family>,
+    value: Arc<AtomicI64>,
+}
+
+impl Gauge {
+    pub fn set(&self, value: i64) {
+        self.value.store(value, Ordering::Relaxed);
+    }
+
+    pub fn inc(&self) {
+        self.add(1);
+    }
+
+    pub fn dec(&self) {
+        self.add(-1);
+    }
+
+    pub fn add(&self, amount: i64) {
+        self.value.fetch_add(amount, Ordering::Relaxed);
+    }
+
+    /// The same gauge for one combination of label values. See
+    /// [`Counter::with`] for the caution about label values.
+    pub fn with(&self, labels: &[(&str, &str)]) -> Gauge {
+        Gauge {
+            family: self.family.clone(),
+            value: self.family.series(labels),
+        }
+    }
+
+    pub fn get(&self) -> i64 {
+        self.value.load(Ordering::Relaxed)
+    }
 }
 
 /// Collects request metrics. Cheap to clone; clones share the same numbers.
@@ -75,6 +176,40 @@ impl Drop for InFlight {
 impl Metrics {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A counter of your own, shown by [`Metrics::render`] next to the
+    /// request metrics. By convention the name ends in `_total`.
+    ///
+    /// Asking again for the same name returns the same counter. Characters
+    /// that are not allowed in a metric name become `_`.
+    pub fn counter(&self, name: &str, help: &str) -> Counter {
+        let family = self.family(name, help, "counter");
+        let value = family.series(&[]);
+        Counter { family, value }
+    }
+
+    /// A gauge of your own. See [`Metrics::counter`].
+    pub fn gauge(&self, name: &str, help: &str) -> Gauge {
+        let family = self.family(name, help, "gauge");
+        let value = family.series(&[]);
+        Gauge { family, value }
+    }
+
+    fn family(&self, name: &str, help: &str, kind: &'static str) -> Arc<Family> {
+        self.inner
+            .custom
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(sanitize(name))
+            .or_insert_with(|| {
+                Arc::new(Family {
+                    help: help.replace('\n', " "),
+                    kind,
+                    series: Mutex::default(),
+                })
+            })
+            .clone()
     }
 
     /// The middleware that records every request. Add it first so it also
@@ -202,6 +337,31 @@ impl Metrics {
             "http_requests_in_flight {}",
             self.inner.in_flight.load(Ordering::Relaxed)
         );
+
+        let custom = self
+            .inner
+            .custom
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for (name, family) in custom.iter() {
+            let _ = writeln!(
+                out,
+                "# HELP {name} {}\n# TYPE {name} {}",
+                family.help, family.kind
+            );
+            let series = family
+                .series
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for (labels, value) in series.iter() {
+                let value = value.load(Ordering::Relaxed);
+                if labels.is_empty() {
+                    let _ = writeln!(out, "{name} {value}");
+                } else {
+                    let _ = writeln!(out, "{name}{{{labels}}} {value}");
+                }
+            }
+        }
         out
     }
 }
@@ -212,4 +372,22 @@ fn escape(value: &str) -> String {
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('\n', "\\n")
+}
+
+/// Make a metric or label name valid: `[a-zA-Z_][a-zA-Z0-9_]*`.
+fn sanitize(name: &str) -> String {
+    let mut out: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if out.is_empty() || out.starts_with(|c: char| c.is_ascii_digit()) {
+        out.insert(0, '_');
+    }
+    out
 }

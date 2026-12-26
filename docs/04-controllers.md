@@ -64,7 +64,7 @@ impl TodoController {
 - `#[body(validate)]`, `#[query(validate)]`는 검증까지 실행합니다. 실패하면 `422`입니다. ([검증](06-validation.md))
 - `#[param]`의 이름이 경로에 없거나, 경로의 `{name}`을 아무도 받지 않으면 컴파일 에러입니다.
 - `#[body]`는 한 번만 쓸 수 있습니다.
-- `#[body]`는 `content-type`이 JSON이 아니면 `415`를 반환합니다. 헤더가 아예 없으면 JSON으로 읽습니다.
+- `#[body]`는 `content-type`이 JSON이 아니거나 없으면 `415`를 반환합니다. 테스트에서는 `with_json`이 헤더를 붙여 줍니다.
 
 ## 응답
 

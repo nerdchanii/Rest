@@ -26,6 +26,79 @@ enum Body {
     Boxed(http_body_util::combinators::BoxBody<Bytes, crate::tower::BodyError>),
 }
 
+fn unsupported_media_type() -> Error {
+    Error::new(
+        StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        "expected `content-type: application/json`",
+    )
+}
+
+/// The client stopped sending its body.
+#[derive(Debug)]
+struct BodyStalled;
+
+impl std::fmt::Display for BodyStalled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the request body stalled")
+    }
+}
+
+impl std::error::Error for BodyStalled {}
+
+/// Fails a body when no data arrives for `timeout`. The clock restarts
+/// with every frame.
+struct IdleTimeout<B> {
+    body: B,
+    timeout: Option<std::time::Duration>,
+    sleep: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl<B> IdleTimeout<B> {
+    fn new(body: B, timeout: Option<std::time::Duration>) -> Self {
+        Self {
+            body,
+            timeout,
+            sleep: None,
+        }
+    }
+}
+
+impl<B> hyper::body::Body for IdleTimeout<B>
+where
+    B: hyper::body::Body<Data = Bytes> + Unpin,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    type Data = Bytes;
+    type Error = Box<dyn std::error::Error + Send + Sync>;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<std::result::Result<hyper::body::Frame<Bytes>, Self::Error>>> {
+        use std::future::Future;
+        use std::task::Poll;
+        let this = &mut *self;
+        if let Poll::Ready(frame) = std::pin::Pin::new(&mut this.body).poll_frame(cx) {
+            this.sleep = None;
+            return Poll::Ready(frame.map(|frame| frame.map_err(Into::into)));
+        }
+        let Some(timeout) = this.timeout else {
+            return Poll::Pending;
+        };
+        let sleep = this
+            .sleep
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(timeout)));
+        match sleep.as_mut().poll(cx) {
+            Poll::Ready(()) => Poll::Ready(Some(Err(Box::new(BodyStalled)))),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        self.body.size_hint()
+    }
+}
+
 fn too_large() -> Error {
     Error::new(StatusCode::PAYLOAD_TOO_LARGE, "request body too large")
 }
@@ -33,6 +106,11 @@ fn too_large() -> Error {
 fn read_error(error: Box<dyn std::error::Error + Send + Sync>) -> Error {
     if error.downcast_ref::<LengthLimitError>().is_some() {
         too_large()
+    } else if error.downcast_ref::<BodyStalled>().is_some() {
+        Error::new(
+            StatusCode::REQUEST_TIMEOUT,
+            "the request body took too long to arrive",
+        )
     } else {
         Error::bad_request("failed to read request body").with_detail(error)
     }
@@ -68,6 +146,9 @@ where
 pub(crate) struct Carried {
     body_limit: usize,
     remote_addr: Option<SocketAddr>,
+    body_read_timeout: Option<std::time::Duration>,
+    params: Vec<(Box<str>, Box<str>)>,
+    route: Option<Arc<str>>,
 }
 
 /// An incoming HTTP request.
@@ -83,6 +164,8 @@ pub struct Request {
     body: Body,
     body_limit: usize,
     remote_addr: Option<SocketAddr>,
+    /// How long the client may pause while sending the body.
+    body_read_timeout: Option<std::time::Duration>,
     route: Option<Arc<str>>,
 }
 
@@ -103,6 +186,7 @@ impl Request {
             body: Body::Empty,
             body_limit: DEFAULT_BODY_LIMIT,
             remote_addr: None,
+            body_read_timeout: None,
             route: None,
         }
     }
@@ -127,10 +211,18 @@ impl Request {
         Self::new(Method::DELETE, uri)
     }
 
-    /// Builder: set a header.
-    pub fn with_header(mut self, name: &'static str, value: &str) -> Self {
+    pub(crate) fn with_body_read_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.body_read_timeout = Some(timeout);
+        self
+    }
+
+    /// Builder: set a header. The name may be written in any case.
+    ///
+    /// Panics on a name or value that is not valid in HTTP: this is for
+    /// building requests in tests, not for data from outside.
+    pub fn with_header(mut self, name: &str, value: &str) -> Self {
         self.headers.insert(
-            HeaderName::from_static(name),
+            HeaderName::from_bytes(name.as_bytes()).expect("Request::with_header: invalid name"),
             HeaderValue::from_str(value).expect("Request::with_header: invalid value"),
         );
         self
@@ -218,6 +310,10 @@ impl Request {
         match std::mem::replace(&mut self.body, Body::Empty) {
             Body::Empty => Ok(Bytes::new()),
             Body::Bytes(bytes) => {
+                // Requests built in tests obey the limit like real ones.
+                if bytes.len() > self.body_limit {
+                    return Err(too_large());
+                }
                 self.body = Body::Bytes(bytes.clone());
                 Ok(bytes)
             }
@@ -230,7 +326,10 @@ impl Request {
                     return Err(too_large());
                 }
                 let bytes = match body {
-                    Body::Incoming(incoming) => collect_limited(incoming, self.body_limit).await?,
+                    Body::Incoming(incoming) => {
+                        let timed = IdleTimeout::new(incoming, self.body_read_timeout);
+                        collect_limited(timed, self.body_limit).await?
+                    }
                     #[cfg(feature = "tower")]
                     Body::Boxed(boxed) => collect_limited(boxed, self.body_limit).await?,
                     Body::Empty | Body::Bytes(_) => unreachable!("handled above"),
@@ -261,7 +360,10 @@ impl Request {
                 Body::Bytes(bytes) => {
                     Box::pin(futures_util::stream::once(async move { Ok(bytes) }))
                 }
-                Body::Incoming(incoming) => stream_limited(incoming, max_bytes),
+                Body::Incoming(incoming) => stream_limited(
+                    IdleTimeout::new(incoming, self.body_read_timeout),
+                    max_bytes,
+                ),
                 #[cfg(feature = "tower")]
                 Body::Boxed(boxed) => stream_limited(boxed, max_bytes),
             };
@@ -286,25 +388,31 @@ impl Request {
 
     /// The body deserialized from JSON into `T`. Failure is a `400`.
     ///
-    /// A `content-type` that is present but not JSON is a `415`. Browsers
-    /// cannot send `application/json` cross-site without a CORS preflight,
-    /// so this also stops cross-site form posts from reaching JSON handlers.
+    /// A body whose `content-type` is missing or not JSON is a `415`.
+    /// Browsers cannot send `application/json` cross-site without a CORS
+    /// preflight, so this also stops cross-site form posts (and `fetch`
+    /// with `mode: "no-cors"`) from reaching JSON handlers.
     pub async fn json<T: DeserializeOwned>(&mut self) -> Result<T> {
-        if let Some(content_type) = self.header("content-type") {
-            let media_type = content_type
+        let media_type = self.header("content-type").map(|content_type| {
+            content_type
                 .split(';')
                 .next()
                 .unwrap_or("")
                 .trim()
-                .to_ascii_lowercase();
-            if media_type != "application/json" && !media_type.ends_with("+json") {
-                return Err(Error::new(
-                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                    "expected `content-type: application/json`",
-                ));
-            }
+                .to_ascii_lowercase()
+        });
+        let is_json = media_type.as_deref().is_some_and(|media_type| {
+            media_type == "application/json" || media_type.ends_with("+json")
+        });
+        if media_type.is_some() && !is_json {
+            return Err(unsupported_media_type());
         }
         let bytes = self.bytes().await?;
+        // Without a content type only an empty body is let through (and
+        // then fails as invalid JSON, a `400`).
+        if media_type.is_none() && !bytes.is_empty() {
+            return Err(unsupported_media_type());
+        }
         serde_json::from_slice(&bytes)
             .map_err(|e| Error::bad_request(format!("invalid JSON body: {e}")))
     }
@@ -357,6 +465,7 @@ impl Request {
             body: Body::Incoming(body),
             body_limit,
             remote_addr,
+            body_read_timeout: None,
             route: None,
         }
     }
@@ -381,6 +490,9 @@ impl Request {
             Carried {
                 body_limit: self.body_limit,
                 remote_addr: self.remote_addr,
+                body_read_timeout: self.body_read_timeout,
+                params: self.params,
+                route: self.route,
             },
         )
     }
@@ -397,15 +509,24 @@ impl Request {
             uri: parts.uri,
             headers: parts.headers,
             extensions: parts.extensions,
-            params: Vec::new(),
+            params: carried.params,
             body: Body::Boxed(
                 body.map_err(|e| crate::tower::BodyError(e.to_string()))
                     .boxed(),
             ),
             body_limit: carried.body_limit,
             remote_addr: carried.remote_addr,
-            route: None,
+            body_read_timeout: carried.body_read_timeout,
+            route: carried.route,
         }
+    }
+
+    pub(crate) fn set_body_limit(&mut self, bytes: usize) {
+        self.body_limit = bytes;
+    }
+
+    pub(crate) fn push_param(&mut self, name: Box<str>, value: Box<str>) {
+        self.params.push((name, value));
     }
 
     pub(crate) fn set_route(&mut self, pattern: Arc<str>, params: Vec<(Box<str>, Box<str>)>) {

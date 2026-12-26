@@ -53,10 +53,26 @@ pub struct Server {
     app: App,
     header_read_timeout: Duration,
     shutdown_grace: Duration,
+    body_read_timeout: Duration,
     max_connections: Option<usize>,
     #[cfg(feature = "tls")]
     tls: Option<crate::tls::TlsConfig>,
 }
+
+/// What a request knows about its connection: handed to code that takes the
+/// connection over (WebSocket) so it keeps counting against
+/// `max_connections` and hears about shutdown.
+#[derive(Clone)]
+// The slot is held, never read: dropping the last clone frees it.
+#[allow(dead_code)]
+pub(crate) struct ConnectionGuard {
+    pub(crate) slot: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
+    pub(crate) shutdown: tokio::sync::watch::Receiver<bool>,
+}
+
+/// An HTTP/2 connection that does not answer a ping within this time is
+/// closed, so silent peers cannot hold connections forever.
+const HTTP2_KEEP_ALIVE: Duration = Duration::from_secs(20);
 
 impl Server {
     pub fn new(app: App) -> Self {
@@ -64,6 +80,7 @@ impl Server {
             app,
             header_read_timeout: Duration::from_secs(10),
             shutdown_grace: Duration::from_secs(30),
+            body_read_timeout: Duration::from_secs(30),
             max_connections: None,
             #[cfg(feature = "tls")]
             tls: None,
@@ -78,8 +95,16 @@ impl Server {
         self
     }
 
+    /// How long a client may pause while sending a request body (default
+    /// 30s). The clock restarts with every chunk received, so slow but
+    /// steady uploads are fine; a stalled one is answered with `408`.
+    pub fn body_read_timeout(mut self, timeout: Duration) -> Self {
+        self.body_read_timeout = timeout;
+        self
+    }
+
     /// How long to wait for in-flight requests after shutdown is requested
-    /// (default 30s). Requests still running after that are dropped.
+    /// (default 30s). Requests still running after that are aborted.
     pub fn shutdown_grace(mut self, grace: Duration) -> Self {
         self.shutdown_grace = grace;
         self
@@ -122,9 +147,15 @@ impl Server {
             .http1()
             .timer(TokioTimer::new())
             .header_read_timeout(self.header_read_timeout);
-        builder.http2().timer(TokioTimer::new());
+        builder
+            .http2()
+            .timer(TokioTimer::new())
+            .keep_alive_interval(Some(HTTP2_KEEP_ALIVE))
+            .keep_alive_timeout(HTTP2_KEEP_ALIVE);
 
         let graceful = GracefulShutdown::new();
+        let (shutdown_notice, shutdown_watch) = tokio::sync::watch::channel(false);
+        let mut connections = tokio::task::JoinSet::new();
         tokio::pin!(shutdown);
 
         let slots = self
@@ -135,11 +166,13 @@ impl Server {
             // With a connection limit, wait for a free slot before accepting.
             let slot = match &slots {
                 Some(slots) => tokio::select! {
-                    slot = slots.clone().acquire_owned() => slot.ok(),
+                    slot = slots.clone().acquire_owned() => slot.ok().map(Arc::new),
                     _ = &mut shutdown => break,
                 },
                 None => None,
             };
+            // Forget connections that have finished.
+            while connections.try_join_next().is_some() {}
 
             let stream = tokio::select! {
                 accepted = listener.accept() => match accepted {
@@ -159,58 +192,82 @@ impl Server {
             let app = self.app.clone();
             let builder = builder.clone();
             let watcher = graceful.watcher();
+            let context = ConnectionContext {
+                remote_addr,
+                body_read_timeout: self.body_read_timeout,
+                guard: ConnectionGuard {
+                    slot,
+                    shutdown: shutdown_watch.clone(),
+                },
+            };
             #[cfg(feature = "tls")]
             let tls = self.tls.clone();
             #[cfg(feature = "tls")]
             let handshake_timeout = self.header_read_timeout;
-            tokio::spawn(async move {
+            connections.spawn(async move {
                 #[cfg(feature = "tls")]
                 if let Some(tls) = tls {
                     // A client that never finishes the handshake must not hold the slot.
                     match tokio::time::timeout(handshake_timeout, tls.acceptor.accept(stream)).await
                     {
                         Ok(Ok(stream)) => {
-                            serve_connection(stream, remote_addr, app, builder, watcher).await
+                            serve_connection(stream, context, app, builder, watcher).await
                         }
                         Ok(Err(e)) => tracing::debug!(error = %e, "TLS handshake failed"),
                         Err(_) => tracing::debug!("TLS handshake timed out"),
                     }
-                    drop(slot);
                     return;
                 }
-                serve_connection(stream, remote_addr, app, builder, watcher).await;
-                drop(slot); // frees the connection slot
+                // The connection slot is freed when `context` is dropped.
+                serve_connection(stream, context, app, builder, watcher).await;
             });
         }
 
         drop(listener);
         tracing::info!("shutting down");
+        // Connections that were taken over (WebSockets) close themselves.
+        shutdown_notice.send_replace(true);
         if tokio::time::timeout(self.shutdown_grace, graceful.shutdown())
             .await
             .is_err()
         {
-            tracing::warn!(grace = ?self.shutdown_grace, "shutdown grace period elapsed; dropping open connections");
+            tracing::warn!(grace = ?self.shutdown_grace, "shutdown grace period elapsed; aborting open connections");
         }
+        // Whatever is still running stops here, so nothing outlives the
+        // server and uses resources the caller is about to release.
+        connections.shutdown().await;
         Ok(())
     }
+}
+
+struct ConnectionContext {
+    remote_addr: SocketAddr,
+    body_read_timeout: Duration,
+    guard: ConnectionGuard,
 }
 
 /// Serve HTTP on one accepted connection until it closes.
 async fn serve_connection<IO>(
     stream: IO,
-    remote_addr: SocketAddr,
+    context: ConnectionContext,
     app: App,
     builder: Builder<TokioExecutor>,
     watcher: Watcher,
 ) where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let service = service_fn(move |req: hyper::Request<Incoming>| {
+    let ConnectionContext {
+        remote_addr,
+        body_read_timeout,
+        guard,
+    } = context;
+    let service = service_fn(move |mut req: hyper::Request<Incoming>| {
         let app = app.clone();
+        req.extensions_mut().insert(guard.clone());
         async move {
-            let response = app
-                .handle(Request::from_hyper(req, app.body_limit, Some(remote_addr)))
-                .await;
+            let request = Request::from_hyper(req, app.body_limit, Some(remote_addr))
+                .with_body_read_timeout(body_read_timeout);
+            let response = app.handle(request).await;
             let body = match response.stream {
                 None => Either::Left(Full::new(response.body)),
                 Some(stream) => Either::Right(StreamBody::new(stream.map(|chunk| {

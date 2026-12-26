@@ -1,0 +1,255 @@
+//! Bugs found in review, each pinned by a test.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use rest_rs_http::middleware::{compression, rate_limit, RateLimit};
+use rest_rs_http::sse::Event;
+use rest_rs_http::{files, Json, Request, Result, Router, StatusCode};
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let path =
+            std::env::temp_dir().join(format!("rest-rs-regress-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_symlinked_index_cannot_leave_the_served_directory() {
+    let dir = TempDir::new("symlink");
+    let public = dir.0.join("public");
+    std::fs::create_dir_all(public.join("evil")).unwrap();
+    std::fs::create_dir_all(public.join("fine")).unwrap();
+    std::fs::write(dir.0.join("secret.txt"), "top secret").unwrap();
+    std::fs::write(public.join("real.html"), "inside").unwrap();
+    std::os::unix::fs::symlink(dir.0.join("secret.txt"), public.join("evil/index.html")).unwrap();
+    std::os::unix::fs::symlink(public.join("real.html"), public.join("fine/index.html")).unwrap();
+
+    let app = Router::new()
+        .get("/assets/{*path}", files::dir(&public))
+        .build()
+        .unwrap();
+    let res = app.handle(Request::get("/assets/evil")).await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+    // A symlink that stays inside the directory is still served.
+    let res = app.handle(Request::get("/assets/fine")).await;
+    assert_eq!(res.into_bytes().await.unwrap(), "inside");
+}
+
+#[tokio::test]
+async fn a_catch_all_route_also_answers_its_bare_prefix() {
+    let dir = TempDir::new("root-index");
+    std::fs::write(dir.0.join("index.html"), "home").unwrap();
+    let app = Router::new()
+        .get("/assets/{*path}", files::dir(&dir.0))
+        .get("/echo/{*rest}", |req: Request| async move {
+            req.param::<String>("rest")
+        })
+        // A route for the prefix itself wins over the catch-all.
+        .get("/own/{*rest}", |_req: Request| async { "catch-all" })
+        .get("/own", |_req: Request| async { "explicit" })
+        .build()
+        .unwrap();
+    for path in ["/assets", "/assets/"] {
+        let res = app.handle(Request::get(path)).await;
+        assert_eq!(res.into_bytes().await.unwrap(), "home", "{path}");
+    }
+    assert_eq!(app.handle(Request::get("/echo")).await.body_text(), "");
+    assert_eq!(
+        app.handle(Request::get("/echo/a/b")).await.body_text(),
+        "a/b"
+    );
+    assert_eq!(
+        app.handle(Request::get("/own")).await.body_text(),
+        "explicit"
+    );
+}
+
+#[tokio::test]
+async fn if_range_with_a_stale_validator_sends_the_whole_file() {
+    let dir = TempDir::new("if-range");
+    std::fs::write(dir.0.join("data.txt"), "0123456789").unwrap();
+    let app = Router::new()
+        .get("/{*path}", files::dir(&dir.0))
+        .build()
+        .unwrap();
+
+    let first = app.handle(Request::get("/data.txt")).await;
+    let modified = first.headers["last-modified"].to_str().unwrap().to_owned();
+
+    let partial = |if_range: &str| {
+        Request::get("/data.txt")
+            .with_header("range", "bytes=1-2")
+            .with_header("if-range", if_range)
+    };
+    let res = app.handle(partial(&modified)).await;
+    assert_eq!(res.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(res.into_bytes().await.unwrap(), "12");
+
+    for stale in ["\"some-other-version\"", "Wed, 21 Oct 2015 07:28:00 GMT"] {
+        let res = app.handle(partial(stale)).await;
+        assert_eq!(res.status, StatusCode::OK, "{stale}");
+        assert_eq!(res.into_bytes().await.unwrap(), "0123456789");
+    }
+}
+
+#[tokio::test]
+async fn event_data_cannot_start_new_fields_with_a_carriage_return() {
+    let (events, response) = rest_rs_http::sse::channel(1);
+    tokio::spawn(async move {
+        let _ = events
+            .send(Event::new("hello\rid: forged\r\nevent: admin\nlast"))
+            .await;
+    });
+    let wire = String::from_utf8(response.into_bytes().await.unwrap().to_vec()).unwrap();
+    assert_eq!(
+        wire,
+        "data: hello\ndata: id: forged\ndata: event: admin\ndata: last\n\n"
+    );
+}
+
+#[tokio::test]
+async fn an_explicit_refusal_of_gzip_beats_the_wildcard() {
+    async fn big(_req: Request) -> Json<Vec<&'static str>> {
+        Json(vec!["the same words again and again"; 200])
+    }
+    let app = Router::new()
+        .middleware(compression)
+        .get("/", big)
+        .build()
+        .unwrap();
+    for refused in ["gzip;q=0, *", "identity, gzip;q=0.0, *;q=0.5", "br"] {
+        let res = app
+            .handle(Request::get("/").with_header("accept-encoding", refused))
+            .await;
+        assert!(!res.headers.contains_key("content-encoding"), "{refused}");
+    }
+    for accepted in ["gzip", "*", "br, *;q=0.1", "gzip;q=0.5, *;q=0"] {
+        let res = app
+            .handle(Request::get("/").with_header("accept-encoding", accepted))
+            .await;
+        assert_eq!(res.headers["content-encoding"], "gzip", "{accepted}");
+    }
+}
+
+#[tokio::test]
+async fn head_reports_the_length_get_would_send() {
+    let app = Router::new()
+        .get("/", |_req: Request| async { "hello" })
+        .build()
+        .unwrap();
+    let res = app
+        .handle(Request::new(rest_rs_http::Method::HEAD, "/"))
+        .await;
+    assert_eq!(res.headers["content-length"], "5");
+    assert!(res.body.is_empty());
+}
+
+#[tokio::test]
+async fn hand_built_requests_obey_the_body_limit_and_take_any_header_case() {
+    async fn echo(mut req: Request) -> Result<String> {
+        let kind = req.header("content-type").unwrap_or("none").to_owned();
+        Ok(format!("{kind} {}", req.bytes().await?.len()))
+    }
+    let app = Router::new()
+        .body_limit(10)
+        .post("/", echo)
+        .build()
+        .unwrap();
+    let res = app
+        .handle(Request::post("/").with_body(vec![b'x'; 100]))
+        .await;
+    assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE);
+    let res = app
+        .handle(
+            Request::post("/")
+                .with_header("Content-Type", "text/plain")
+                .with_body("hi"),
+        )
+        .await;
+    assert_eq!(res.body_text(), "text/plain 2");
+}
+
+#[tokio::test]
+async fn the_proxy_entry_is_the_last_one_even_across_header_lines() {
+    let limit = RateLimit::new(1, Duration::from_secs(60)).behind_proxy();
+    let app = Router::new()
+        .middleware(rate_limit(limit))
+        .get("/", |_req: Request| async { "ok" })
+        .build()
+        .unwrap();
+    let mut statuses = Vec::new();
+    for attempt in 0..3 {
+        // The client invents a first line; the proxy adds its own after it.
+        let mut req = Request::get("/");
+        req.headers.append(
+            "x-forwarded-for",
+            format!("spoof-{attempt}").parse().unwrap(),
+        );
+        req.headers
+            .append("x-forwarded-for", "203.0.113.7".parse().unwrap());
+        statuses.push(app.handle(req).await.status.as_u16());
+    }
+    assert_eq!(statuses, [200, 429, 429]);
+}
+
+#[tokio::test]
+async fn one_ipv6_network_is_one_client() {
+    let limit = RateLimit::new(1, Duration::from_secs(60));
+    let app = Router::new()
+        .middleware(rate_limit(limit))
+        .get("/", |_req: Request| async { "ok" })
+        .build()
+        .unwrap();
+    let from =
+        |ip: &str| Request::get("/").with_remote_addr(format!("[{ip}]:4000").parse().unwrap());
+    assert_eq!(
+        app.handle(from("2001:db8:1:2::1")).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        app.handle(from("2001:db8:1:2:ffff::9")).await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        app.handle(from("2001:db8:1:3::1")).await.status,
+        StatusCode::OK,
+        "another /64"
+    );
+}
+
+#[tokio::test]
+async fn rate_limiting_stays_fast_with_many_live_clients() {
+    let limit = RateLimit::new(5, Duration::from_secs(3600))
+        .by(|req| req.header("x-client").map(str::to_owned));
+    let app = Router::new()
+        .middleware(rate_limit(limit))
+        .get("/", |_req: Request| async { "ok" })
+        .build()
+        .unwrap();
+    let started = std::time::Instant::now();
+    for client in 0..30_000 {
+        let res = app
+            .handle(Request::get("/").with_header("x-client", &client.to_string()))
+            .await;
+        assert_eq!(res.status, StatusCode::OK);
+    }
+    // Sweeping on every request made this take many seconds.
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+}

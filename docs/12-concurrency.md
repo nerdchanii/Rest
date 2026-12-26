@@ -104,11 +104,16 @@ Application::create::<AppModule>()
 | `middleware::timeout(d)` | `503` | 제한 없음 |
 | `middleware::rate_limit(..)` | 클라이언트별 `429` | 제한 없음 |
 | `Router::body_limit(bytes)` | `413` | 2 MiB |
+| `Server::body_read_timeout(d)` | 본문 전송이 멈추면 `408` | 30초 |
+| `Server::header_read_timeout(d)` | 헤더를 못 보내면 연결 종료 | 10초 |
+| `Server::shutdown_grace(d)` | 종료 때 남은 요청을 중단 | 30초 |
 
 - `concurrency_limit`은 가장 느린 공유 자원에 맞춥니다. 예: DB 커넥션 풀 크기의 몇 배.
 - 초과 요청을 빨리 거절해야 받아들인 요청이 빠르게 유지됩니다.
 - `concurrency_limit`은 스트리밍 응답을 헤더가 나갈 때까지만 셉니다. 열려 있는 SSE 연결 수는 `max_connections`로 제한합니다.
-- `max_connections`는 파일 디스크립터 한도(`ulimit -n`)보다 작게 잡습니다.
+- `max_connections`는 파일 디스크립터 한도(`ulimit -n`)보다 작게 잡습니다. 열려 있는 WebSocket도 연결 수에 포함됩니다.
+- 응답 없는 HTTP/2 연결은 ping에 20초 안에 답하지 않으면 닫힙니다.
+- `rate_limit`은 IPv6 클라이언트를 `/64` 단위로 묶어 셉니다. 추적하는 클라이언트 수에는 상한(20만)이 있습니다.
 
 ## 프레임워크가 알아서 하는 것
 

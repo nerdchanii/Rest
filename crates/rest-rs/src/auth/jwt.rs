@@ -62,7 +62,8 @@ impl Jwt {
     }
 
     /// A token carrying `claims`, valid for `ttl`. `claims` must serialize
-    /// to a JSON object; `iat` and `exp` are added to it.
+    /// to a JSON object; `iat` and `exp` are added to it, replacing fields
+    /// of those names in `claims`.
     pub fn sign<T: Serialize>(&self, claims: &T, ttl: Duration) -> Result<String> {
         let Value::Object(mut claims) = serde_json::to_value(claims)? else {
             return Err(Error::internal(
@@ -111,16 +112,16 @@ impl Jwt {
         }
 
         let claims: Value = serde_json::from_slice(&BASE64.decode(payload).ok()?).ok()?;
-        let expires = claims.get("exp")?.as_u64()?;
-        if expires <= now() {
+        // Times may be written with a decimal point. One that is present
+        // but not a number makes the token invalid rather than unchecked.
+        let now = now() as f64;
+        if claims.get("exp")?.as_f64()? <= now {
             return None;
         }
-        if claims
-            .get("nbf")
-            .and_then(Value::as_u64)
-            .is_some_and(|not_before| not_before > now())
-        {
-            return None;
+        if let Some(not_before) = claims.get("nbf") {
+            if not_before.as_f64()? > now {
+                return None;
+            }
         }
         serde_json::from_value(claims).ok()
     }

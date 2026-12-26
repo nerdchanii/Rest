@@ -327,13 +327,16 @@ type KeyFn = Arc<dyn Fn(&Request) -> Option<String> + Send + Sync>;
 /// Past this many tracked clients, expired entries are swept.
 const SWEEP_THRESHOLD: usize = 10_000;
 
+/// The most clients tracked at once.
+const MAX_TRACKED_CLIENTS: usize = 200_000;
+
 impl RateLimit {
     /// At most `max` requests per `window` for each client.
     pub fn new(max: u32, window: Duration) -> Self {
         Self {
             max: max.max(1),
             window,
-            key: Arc::new(|req| req.remote_addr().map(|addr| addr.ip().to_string())),
+            key: Arc::new(|req| req.remote_addr().map(|addr| client_key(addr.ip()))),
         }
     }
 
@@ -342,9 +345,14 @@ impl RateLimit {
     /// passes through that proxy, otherwise clients can forge the header.
     pub fn behind_proxy(self) -> Self {
         self.by(|req| {
-            let forwarded = req.header("x-forwarded-for")?;
-            let last = forwarded.rsplit(',').next()?.trim();
-            (!last.is_empty()).then(|| last.to_owned())
+            // A proxy may append to the client's line or add a line of its
+            // own: either way its entry is the very last one.
+            let forwarded = req.headers.get_all("x-forwarded-for").iter().next_back()?;
+            let last = forwarded.to_str().ok()?.rsplit(',').next()?.trim();
+            if last.is_empty() {
+                return None;
+            }
+            Some(last.parse().map_or_else(|_| last.to_owned(), client_key))
         })
     }
 
@@ -353,6 +361,22 @@ impl RateLimit {
     pub fn by(mut self, key: impl Fn(&Request) -> Option<String> + Send + Sync + 'static) -> Self {
         self.key = Arc::new(key);
         self
+    }
+}
+
+/// One bucket per IPv4 address, and per IPv6 `/64`: a single IPv6 customer
+/// usually controls a whole `/64` and could otherwise use a new address
+/// for every request.
+fn client_key(ip: std::net::IpAddr) -> String {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.to_string(),
+        std::net::IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4.to_string(),
+            None => {
+                let s = v6.segments();
+                format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+            }
+        },
     }
 }
 
@@ -369,17 +393,34 @@ pub fn rate_limit(
     }
     let RateLimit { max, window, key } = limit;
     let clients: Arc<std::sync::Mutex<std::collections::HashMap<String, Window>>> = Arc::default();
+    let last_sweep = Arc::new(std::sync::Mutex::new(tokio::time::Instant::now()));
 
     move |req, next| {
         let client = key(&req).unwrap_or_default();
         let now = tokio::time::Instant::now();
+        let last_sweep = last_sweep.clone();
         let (count, retry_after) = {
             let mut clients = clients
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            // Sweep at most once per window: when every entry is still
+            // live, sweeping on each request would cost a full scan each time.
             if clients.len() >= SWEEP_THRESHOLD {
-                clients.retain(|_, entry| now.duration_since(entry.started) < window);
+                let mut swept = last_sweep
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if now.duration_since(*swept) >= window {
+                    clients.retain(|_, entry| now.duration_since(entry.started) < window);
+                    *swept = now;
+                }
             }
+            // Past the cap, clients not seen yet share one bucket, so
+            // memory stays bounded under a flood of made-up identities.
+            let client = if clients.len() >= MAX_TRACKED_CLIENTS && !clients.contains_key(&client) {
+                String::from("\0overflow")
+            } else {
+                client
+            };
             let entry = clients.entry(client).or_insert(Window {
                 started: now,
                 count: 0,
@@ -489,9 +530,11 @@ fn gzip(body: &[u8]) -> std::io::Result<Vec<u8>> {
     encoder.finish()
 }
 
-/// Whether an `accept-encoding` value allows gzip (`gzip` or `*`, with `q` not 0).
+/// Whether an `accept-encoding` value allows gzip: what it says about
+/// `gzip` itself decides, and `*` only when gzip is not mentioned.
 fn accepts_gzip(accept_encoding: &str) -> bool {
-    accept_encoding.split(',').any(|entry| {
+    let (mut gzip, mut any) = (None, None);
+    for entry in accept_encoding.split(',') {
         let mut parts = entry.split(';');
         let coding = parts.next().unwrap_or("").trim().to_ascii_lowercase();
         let refused = parts.any(|param| {
@@ -500,8 +543,13 @@ fn accepts_gzip(accept_encoding: &str) -> bool {
                 .strip_prefix("q=")
                 .is_some_and(|q| q.trim().parse::<f32>().is_ok_and(|q| q == 0.0))
         });
-        (coding == "gzip" || coding == "*") && !refused
-    })
+        match coding.as_str() {
+            "gzip" | "x-gzip" => gzip = Some(!refused),
+            "*" => any = Some(!refused),
+            _ => {}
+        }
+    }
+    gzip.or(any).unwrap_or(false)
 }
 
 fn is_compressible(content_type: &str) -> bool {

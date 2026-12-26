@@ -71,9 +71,25 @@ Application::create::<AppModule>()
 - 다른 미들웨어보다 먼저 추가해야 `rate_limit` 등이 거절한 요청도 집계됩니다.
 - 핸들러에서 매칭된 패턴이 필요하면 `req.route()`를 씁니다.
 
+### 직접 정의하는 메트릭
+
+```rust
+let orders = metrics.counter("orders_created_total", "Orders created.");
+orders.inc();
+orders.with(&[("plan", "pro")]).inc();   // 라벨
+
+let queue = metrics.gauge("queue_length", "Jobs waiting.");
+queue.set(12);
+queue.dec();
+```
+
+- 카운터는 올라가기만 하는 값(주문 수), 게이지는 오르내리는 값(대기열 길이)입니다.
+- 같은 이름으로 다시 요청하면 같은 메트릭을 돌려줍니다. provider 생성자에서 한 번 만들어 필드로 들고 있으면 됩니다.
+- **라벨 값에는 종류가 정해진 값만 씁니다**(요금제, 지역). 사용자 ID 같은 값은 조합마다 메모리에 영원히 남습니다.
+- 히스토그램은 아직 직접 정의할 수 없습니다.
+
 ### 아직 없는 것
 
-- 직접 정의하는 메트릭(카운터, 게이지). 지금은 HTTP 요청 메트릭만 있습니다.
 - 분산 추적(OpenTelemetry). 로그는 `tracing`으로 나가므로 `tracing-opentelemetry`를 직접 붙일 수 있습니다.
 
 ## 예약 작업
@@ -116,6 +132,33 @@ pub struct JobsModule;
 | 실패(`Err`)·panic | 로그를 남기고 일정은 유지 |
 | `shutdown()` | 새 실행을 멈추고, 진행 중인 실행이 끝나길 기다림 |
 
+### cron 표현식
+
+정해진 시각에 실행하려면 cron 표현식을 씁니다. 필드는 분, 시, 일, 월, 요일 순서입니다.
+
+```rust
+// 매일 03:00 (UTC)
+self.scheduler.cron("nightly report", "0 3 * * *", move || { /* ... */ })?;
+
+// 평일 09:30 (한국 시간, UTC+9)
+let weekdays = Cron::parse("30 9 * * 1-5")?.utc_offset_minutes(9 * 60);
+self.scheduler.schedule("standup reminder", weekdays, move || { /* ... */ });
+```
+
+| 표기 | 뜻 |
+|---|---|
+| `*` | 전부 |
+| `5` | 그 값 |
+| `1-5` | 범위 |
+| `1,15` | 목록 |
+| `*/15`, `10-50/10` | 간격 |
+
+- 기준은 UTC입니다. 다른 시간대는 `utc_offset_minutes`로 고정 오프셋을 줍니다. 서머타임은 처리하지 않습니다.
+- 요일은 `0`~`7`이고 `0`과 `7`이 일요일입니다. `MON` 같은 이름과 `@daily` 같은 줄임은 지원하지 않습니다.
+- 일과 요일을 둘 다 지정하면 표준 cron처럼 둘 중 하나만 맞아도 실행됩니다.
+- 잘못된 표현식은 `cron(..)`이 에러를 반환합니다. `on_start`에서 `?`로 넘기면 부팅이 실패합니다.
+
+
 - **인스턴스마다 따로 실행됩니다.** 인스턴스가 3개면 작업도 3번 실행됩니다. 한 번만 실행돼야 하면 DB 락 등으로 직접 조정해야 합니다.
-- cron 표현식("매일 03:00")은 지원하지 않습니다. 간격만 지원합니다.
+- cron 일정은 건너뛴 실행을 보충하지 않습니다. 프로세스가 꺼져 있었거나 이전 실행이 아직 끝나지 않았으면 그 회차는 넘어갑니다.
 - 작업 안에서 블로킹 코드는 `blocking`으로 감쌉니다.

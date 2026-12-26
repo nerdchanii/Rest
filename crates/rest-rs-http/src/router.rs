@@ -215,6 +215,8 @@ impl Router {
     /// instead of misbehaving at request time.
     pub fn build(self) -> Result<App> {
         let mut methods: Vec<(Method, matchit::Router<Matched>)> = Vec::new();
+        // Routes ending in `/{*rest}`, to also answer the bare prefix.
+        let mut catch_alls = Vec::new();
         for route in self.routes {
             let index = match methods
                 .iter()
@@ -226,6 +228,19 @@ impl Router {
                     methods.len() - 1
                 }
             };
+            if let Some((prefix, name)) = route.path.rsplit_once("/{*") {
+                if let Some(name) = name.strip_suffix('}') {
+                    let prefix = if prefix.is_empty() { "/" } else { prefix };
+                    let handler = route.handler.clone();
+                    let name: Box<str> = name.into();
+                    let with_empty_rest: BoxHandler = Arc::new(move |mut req: Request| {
+                        req.push_param(name.clone(), "".into());
+                        handler(req)
+                    });
+                    let pattern: Arc<str> = Arc::from(route.path.as_str());
+                    catch_alls.push((index, prefix.to_owned(), (with_empty_rest, pattern)));
+                }
+            }
             methods[index]
                 .1
                 .insert(
@@ -238,6 +253,11 @@ impl Router {
                         route.method, route.path
                     ))
                 })?;
+        }
+        // `/assets/{*path}` also answers `/assets` and `/assets/`, with an
+        // empty `path`. A route registered for the prefix itself wins.
+        for (index, prefix, matched) in catch_alls {
+            let _ = methods[index].1.insert(prefix, matched);
         }
         let table = Arc::new(RouteTable {
             methods,
@@ -290,7 +310,20 @@ impl RouteTable {
         if req.method == Method::HEAD {
             req.method = Method::GET;
             let response = self.dispatch(req);
-            return Box::pin(async move { response.await.with_body(bytes::Bytes::new()) });
+            return Box::pin(async move {
+                let mut response = response.await;
+                // Say how long the body would have been, as `GET` does.
+                if !response.is_streaming()
+                    && !response.headers.contains_key(http::header::CONTENT_LENGTH)
+                {
+                    response
+                        .headers
+                        .insert(http::header::CONTENT_LENGTH, response.body.len().into());
+                }
+                // Dropping a stream tells its producer nobody is listening.
+                response.stream = None;
+                response.with_body(bytes::Bytes::new())
+            });
         }
 
         let allowed: Vec<&str> = self
@@ -325,7 +358,9 @@ pub struct App {
 impl App {
     /// Handle one request. Never fails and never panics: errors and handler
     /// panics both become responses. Use this directly in tests.
-    pub async fn handle(&self, req: Request) -> Response {
+    pub async fn handle(&self, mut req: Request) -> Response {
+        // Requests built by hand get the application's limit too.
+        req.set_body_limit(self.body_limit);
         match AssertUnwindSafe((self.handler)(req)).catch_unwind().await {
             Ok(response) => response,
             Err(panic) => {

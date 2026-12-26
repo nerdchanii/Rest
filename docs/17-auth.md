@@ -51,11 +51,44 @@ impl Tokens {
 - **만료 전에는 취소할 수 없습니다.** 수명을 짧게(예: 15분) 잡습니다. 로그아웃 즉시 무효화가 필요하면 세션을 씁니다.
 - 비밀 키는 환경 변수에서 읽고, 모든 인스턴스가 같은 값을 써야 합니다.
 
+### 외부 인증 서버의 토큰 검증
+
+Auth0, Cognito, Keycloak, Google, Supabase처럼 다른 곳에서 발급한 토큰은 `JwtVerifier`로 검증합니다. `jwks` 기능을 켭니다.
+
+```toml
+rest-rs = { version = "0.1", features = ["jwks"] }
+```
+
+```rust
+use rest_rs::auth::JwtVerifier;
+
+// jwks_json: 인증 서버의 /.well-known/jwks.json 응답 본문
+let verifier = JwtVerifier::from_jwks(&jwks_json)?
+    .issuer("https://example.auth0.com/")
+    .audience("https://api.example.com");
+
+let claims: Claims = verifier.verify(token)?;   // 실패하면 401
+```
+
+| 검사 | 내용 |
+|---|---|
+| 서명 | `RS256`, `ES256`. 토큰의 `kid`로 키를 고름 |
+| 알고리즘 | 키 종류와 토큰의 `alg`가 맞아야 함. `none`, `HS256`은 항상 거절 |
+| `exp` | 필수 |
+| `nbf` | 있으면 검사 |
+| `iss`, `aud` | 설정했을 때만 검사 |
+
+- **`issuer`와 `audience`를 둘 다 설정하세요.** 안 하면 같은 인증 서버가 다른 앱용으로 발급한 토큰도 통과합니다.
+- 이 타입은 네트워크 요청을 하지 않습니다. JWKS는 직접 받아서 넘깁니다(HTTP 클라이언트는 `reqwest` 등).
+- 인증 서버가 키를 바꾸면 `verifier.replace_keys(&new_json)?`로 교체합니다. 예약 작업으로 주기적으로 받아 오면 됩니다. 실패하면 기존 키가 유지됩니다.
+- 서버 시계가 조금 다르면 `leeway_seconds(30)`으로 여유를 줍니다.
+- 서명(발급)은 지원하지 않습니다. 직접 발급하는 토큰은 `Jwt`(HS256)를 씁니다.
+
 ### 아직 없는 것
 
-- 비대칭 키(`RS256`, `ES256`)와 JWKS. 외부 인증 서버(Auth0, Keycloak 등)의 토큰 검증에 필요합니다.
-- `iss`, `aud` 자동 검사. 클레임 구조체에 넣고 직접 비교합니다.
+- `Jwt`(HS256)의 `iss`, `aud` 자동 검사. 클레임 구조체에 넣고 직접 비교합니다.
 - 리프레시 토큰
+- JWKS 자동 다운로드
 
 ## 요청별 값: `#[from]`과 `#[extract]`
 

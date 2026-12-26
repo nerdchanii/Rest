@@ -938,19 +938,26 @@ mod api_docs {
     }
 
     /// A book in the catalogue.
-    #[derive(Serialize, Deserialize, Schema)]
+    #[derive(Serialize, Deserialize, Schema, Validate)]
     #[serde(rename_all = "camelCase")]
     pub struct Book {
         pub id: u64,
         /// The title as printed on the cover.
+        #[validate(not_blank, length(max = 200))]
         pub title: String,
+        #[validate(range(min = 1, max = 10_000))]
         pub page_count: Option<u32>,
+        #[validate(length(max = 5))]
         pub tags: Vec<String>,
         pub priority: Priority,
         #[serde(skip)]
         pub internal_note: String,
         #[serde(default)]
         pub in_stock: bool,
+        /// A type may contain itself.
+        pub sequel: Option<Box<Book>>,
+        #[validate(email)]
+        pub contact: Option<String>,
     }
 
     #[derive(Deserialize, Schema)]
@@ -1005,15 +1012,15 @@ mod api_docs {
         }
 
         #[post]
+        #[status(201)]
         #[guard(Bouncer)]
-        async fn create(&self, #[body] book: Book) -> (StatusCode, Json<Book>) {
-            (StatusCode::CREATED, Json(book))
+        async fn create(&self, #[body] book: Book) -> Json<Book> {
+            Json(book)
         }
 
         #[put("/{id}/raw")]
-        async fn raw(&self, #[param("id")] _id: String, #[body] _body: Untyped) -> StatusCode {
-            StatusCode::NO_CONTENT
-        }
+        #[status(204)]
+        async fn raw(&self, #[param("id")] _id: String, #[body] _body: Untyped) {}
 
         #[get("/files/{*path}")]
         async fn file(&self, #[param] path: String) -> String {
@@ -1048,19 +1055,38 @@ mod api_docs {
             ]
         );
 
-        let book = json!({
-            "type": "object",
-            "description": "A book in the catalogue.",
-            "properties": {
-                "id": { "type": "integer", "minimum": 0 },
-                "title": { "type": "string", "description": "The title as printed on the cover." },
-                "pageCount": { "type": "integer", "minimum": 0 },
-                "tags": { "type": "array", "items": { "type": "string" } },
-                "priority": { "type": "string", "enum": ["low", "very_high"] },
-                "inStock": { "type": "boolean" }
-            },
-            "required": ["id", "title", "tags", "priority"]
-        });
+        // Named types are defined once and referred to everywhere else.
+        let book = json!({ "$ref": "#/components/schemas/Book" });
+        let schemas = &document["components"]["schemas"];
+        let names: Vec<&String> = schemas.as_object().unwrap().keys().collect();
+        assert_eq!(names, ["Book", "Error", "Priority", "Search"]);
+        assert_eq!(
+            schemas["Book"],
+            json!({
+                "type": "object",
+                "description": "A book in the catalogue.",
+                "properties": {
+                    "id": { "type": "integer", "minimum": 0 },
+                    "title": {
+                        "type": "string",
+                        "description": "The title as printed on the cover.",
+                        "minLength": 1,
+                        "maxLength": 200
+                    },
+                    "pageCount": { "type": "integer", "minimum": 1, "maximum": 10000 },
+                    "tags": { "type": "array", "items": { "type": "string" }, "maxItems": 5 },
+                    "priority": { "$ref": "#/components/schemas/Priority" },
+                    "inStock": { "type": "boolean" },
+                    "sequel": { "$ref": "#/components/schemas/Book", "description": "A type may contain itself." },
+                    "contact": { "type": "string", "format": "email" }
+                },
+                "required": ["id", "title", "tags", "priority"]
+            })
+        );
+        assert_eq!(
+            schemas["Priority"],
+            json!({ "type": "string", "enum": ["low", "very_high"] })
+        );
 
         let search = &document["paths"]["/books"]["get"];
         assert_eq!(search["operationId"], "BookController_search");
@@ -1100,11 +1126,17 @@ mod api_docs {
             json!({ "$ref": "#/components/schemas/Error" })
         );
 
+        // `#[status(201)]` is what the document says and what the route answers.
         let create = &document["paths"]["/books"]["post"];
         assert_eq!(
             create["requestBody"]["content"]["application/json"]["schema"],
             book
         );
+        assert_eq!(
+            create["responses"]["201"]["content"]["application/json"]["schema"],
+            book
+        );
+        assert!(create["responses"].get("200").is_none());
         assert_eq!(create["security"], json!([{ "bearerAuth": [] }]));
         assert_eq!(
             document["components"]["securitySchemes"]["bearerAuth"]["scheme"],
@@ -1114,12 +1146,48 @@ mod api_docs {
         // No schema for the body type: documented without one, not a compile error.
         let raw = &document["paths"]["/books/{id}/raw"]["put"];
         assert!(raw.get("requestBody").is_none());
-        assert_eq!(raw["responses"]["200"], json!({ "description": "Success" }));
+        assert_eq!(raw["responses"]["204"], json!({ "description": "Success" }));
 
         assert_eq!(
             document["paths"]["/books/files/{path}"]["get"]["parameters"][0]["name"],
             "path"
         );
+    }
+
+    #[tokio::test]
+    async fn the_status_attribute_sets_the_success_status_only() {
+        let app = Application::create::<BookModule>()
+            .await
+            .unwrap()
+            .build()
+            .unwrap();
+        let book = json!({ "id": 1, "title": "Dune", "tags": [], "priority": "low" });
+        let res = app.handle(Request::post("/books").with_json(&book)).await;
+        assert_eq!(res.status, StatusCode::CREATED);
+        // Errors keep their own status.
+        let res = app
+            .handle(Request::post("/books").with_json(&json!({ "id": 1 })))
+            .await;
+        assert_eq!(res.status, StatusCode::BAD_REQUEST);
+        let res = app
+            .handle(Request::put("/books/1/raw").with_json(&json!({ "anything": "x" })))
+            .await;
+        assert_eq!(res.status, StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn swagger_ui_points_at_the_document() {
+        let app = Application::create::<BookModule>()
+            .await
+            .unwrap()
+            .openapi("/openapi.json", Info::new("Books", "1.0.0"))
+            .swagger_ui("/docs", "/openapi.json")
+            .build()
+            .unwrap();
+        let res = app.handle(Request::get("/docs")).await;
+        assert_eq!(res.headers["content-type"], "text/html; charset=utf-8");
+        let page = res.body_text();
+        assert!(page.contains(r#"url: "/openapi.json""#), "{page}");
     }
 
     #[tokio::test]
@@ -1143,5 +1211,73 @@ mod api_docs {
             app.handle(Request::get("/books?q=rust")).await.body_text(),
             "[]"
         );
+    }
+}
+
+// -------------------------------------------------------------- regressions
+
+mod regressions {
+    use super::*;
+    use serde::Deserialize;
+
+    #[derive(Debug, Deserialize, Validate)]
+    struct Ratio {
+        #[validate(range(min = 0.0, max = 1.0))]
+        ratio: f64,
+    }
+
+    #[test]
+    fn a_range_refuses_values_that_cannot_be_compared() {
+        assert!(Ratio { ratio: 0.5 }.validate().is_ok());
+        assert!(Ratio { ratio: f64::NAN }.validate().is_err());
+        assert!(Ratio {
+            ratio: f64::INFINITY
+        }
+        .validate()
+        .is_err());
+        assert!(Ratio { ratio: -0.1 }.validate().is_err());
+    }
+
+    #[derive(Schema)]
+    #[allow(dead_code)]
+    struct Page<T> {
+        #[serde(rename(serialize = "rows", deserialize = "items"))]
+        items: Vec<T>,
+        total: u64,
+    }
+
+    #[test]
+    fn schemas_handle_generic_types_and_two_way_renames() {
+        let mut components = rest_rs::openapi::Components::default();
+        let reference = <Page<String> as Schema>::schema(&mut components);
+        assert_eq!(reference["$ref"], "#/components/schemas/Page");
+    }
+
+    pub struct Flaky {
+        attempts: std::sync::atomic::AtomicU32,
+    }
+
+    impl Flaky {
+        #[retry(times = 3)]
+        async fn countdown(&self, mut left: u32) -> Result<u32> {
+            self.attempts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            left -= 1;
+            if left > 0 {
+                return Err(Error::internal("not yet"));
+            }
+            Ok(left)
+        }
+    }
+
+    #[tokio::test]
+    async fn retried_methods_may_take_mutable_arguments() {
+        let flaky = Flaky {
+            attempts: Default::default(),
+        };
+        // Every attempt starts from the original argument.
+        assert!(flaky.countdown(2).await.is_err());
+        assert_eq!(flaky.attempts.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert_eq!(flaky.countdown(1).await.unwrap(), 0);
     }
 }

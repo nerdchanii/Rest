@@ -23,11 +23,14 @@ base64 = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }
 hmac = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
+ring = { workspace = true, optional = true }
 sqlx = { workspace = true, optional = true }
 
 [features]
 # JWT (HS256) and server-side sessions: `rest_rs::auth`
 auth = ["dep:base64", "dep:getrandom", "dep:hmac", "dep:sha2"]
+# Verify RS256/ES256 tokens from an identity provider: `rest_rs::auth::JwtVerifier`
+jwks = ["auth", "dep:ring"]
 # Database access and transactions on top of sqlx: `rest_rs::db`
 sqlx = ["dep:sqlx"]
 # WebSocket support: `rest_rs::ws`
@@ -45,10 +48,16 @@ name = "auth"
 required-features = ["auth"]
 
 [[test]]
+name = "jwks"
+required-features = ["jwks"]
+
+[[test]]
 name = "db"
 required-features = ["sqlx"]
 
 [dev-dependencies]
+base64.workspace = true
+ring.workspace = true
 sqlx = { workspace = true, features = ["sqlite"] }
 futures-util.workspace = true
 serde.workspace = true

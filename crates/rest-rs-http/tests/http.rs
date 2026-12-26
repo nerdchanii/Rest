@@ -201,12 +201,14 @@ async fn json_bodies_must_be_declared_as_json() {
             .await;
         assert_eq!(res.body_text(), "ada", "{accepted}");
     }
-    // No declaration at all is accepted (non-browser clients often omit it).
+    // No declaration at all is refused too: a cross-site `fetch` in
+    // `no-cors` mode can send a body without a content type.
+    let res = app.handle(Request::post("/").with_body(body)).await;
+    assert_eq!(res.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    // An empty body is simply not JSON.
     assert_eq!(
-        app.handle(Request::post("/").with_body(body))
-            .await
-            .body_text(),
-        "ada"
+        app.handle(Request::post("/")).await.status,
+        StatusCode::BAD_REQUEST
     );
 
     // What a cross-site HTML form can send without a preflight is refused.
@@ -1112,4 +1114,38 @@ async fn metrics_are_labelled_by_route_pattern() {
         !text.contains("/todos/1"),
         "raw paths must not become labels"
     );
+}
+
+#[tokio::test]
+async fn applications_define_their_own_counters_and_gauges() {
+    let metrics = rest_rs_http::metrics::Metrics::new();
+    let orders = metrics.counter("orders_created_total", "Orders created.");
+    orders.inc();
+    orders.add(2);
+    orders.with(&[("plan", "pro")]).inc();
+    orders.with(&[("plan", "say \"hi\"")]).inc();
+    // The same name is the same counter.
+    metrics.counter("orders_created_total", "ignored").inc();
+    assert_eq!(orders.get(), 4);
+
+    let queue = metrics.gauge("queue length", "Jobs waiting.");
+    queue.set(10);
+    queue.dec();
+    assert_eq!(queue.get(), 9);
+
+    let text = metrics.render();
+    for line in [
+        "# HELP orders_created_total Orders created.",
+        "# TYPE orders_created_total counter",
+        "orders_created_total 4",
+        "orders_created_total{plan=\"pro\"} 1",
+        "orders_created_total{plan=\"say \\\"hi\\\"\"} 1",
+        "# TYPE queue_length gauge",
+        "queue_length 9",
+    ] {
+        assert!(
+            text.lines().any(|l| l == line),
+            "missing `{line}` in:\n{text}"
+        );
+    }
 }

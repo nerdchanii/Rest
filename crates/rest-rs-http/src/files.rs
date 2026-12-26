@@ -57,6 +57,13 @@ pub fn dir(
                 .is_dir()
             {
                 real.push("index.html");
+                // The index itself may be a symlink: check it like any other file.
+                real = tokio::fs::canonicalize(&real)
+                    .await
+                    .map_err(|_| not_found())?;
+                if !real.starts_with(&real_root) {
+                    return Err(not_found());
+                }
             }
             send(&req, &real).await
         })
@@ -134,7 +141,19 @@ async fn respond(req: Option<&Request>, path: &Path) -> Result<Response> {
         return Ok(with_validators(Response::new(StatusCode::NOT_MODIFIED)));
     }
 
-    let (start, length, partial) = match header_of("range").map(|range| parse_range(range, size)) {
+    // `if-range` asks for the part only if the file is still the one the
+    // client has the rest of; otherwise it must get the whole new file.
+    let range_applies = match header_of("if-range") {
+        None => true,
+        Some(validator) => match (&etag, modified) {
+            (Some(etag), _) if validator.starts_with('"') => validator == etag.as_str(),
+            (_, Some(modified)) => httpdate::parse_http_date(validator)
+                .is_ok_and(|date| seconds(date) == seconds(modified)),
+            _ => false,
+        },
+    };
+    let range = header_of("range").filter(|_| range_applies);
+    let (start, length, partial) = match range.map(|range| parse_range(range, size)) {
         None | Some(Range::Ignored) => (0, size, false),
         Some(Range::Satisfiable { start, end }) => (start, end - start + 1, true),
         Some(Range::Unsatisfiable) => {

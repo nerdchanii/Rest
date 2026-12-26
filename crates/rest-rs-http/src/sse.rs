@@ -97,8 +97,9 @@ impl Event {
         if let Some(retry) = self.retry {
             let _ = writeln!(out, "retry: {}", retry.as_millis());
         }
-        for line in self.data.split('\n') {
-            let _ = writeln!(out, "data: {}", line.trim_end_matches('\r'));
+        // A lone `\r` ends a line too: left in, it would start a new field.
+        for line in self.data.replace("\r\n", "\n").split(['\n', '\r']) {
+            let _ = writeln!(out, "data: {line}");
         }
         out.push('\n');
         out.into()

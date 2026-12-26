@@ -180,8 +180,9 @@ pub fn derive_validate(input: TokenStream) -> TokenStream {
 /// Works on structs with named fields and on enums whose variants carry no
 /// data. Doc comments become descriptions. `#[serde(rename)]`,
 /// `#[serde(rename_all)]`, `#[serde(skip)]` and `#[serde(default)]` are
-/// respected so the schema matches the JSON.
-#[proc_macro_derive(Schema, attributes(serde))]
+/// respected so the schema matches the JSON, and `#[validate(..)]` rules
+/// appear as `minLength`, `maximum` and so on.
+#[proc_macro_derive(Schema, attributes(serde, validate))]
 pub fn derive_schema(input: TokenStream) -> TokenStream {
     expand(schema::expand(input.into()))
 }

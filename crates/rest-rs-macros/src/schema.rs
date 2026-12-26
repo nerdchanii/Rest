@@ -6,7 +6,14 @@ use syn::{Attribute, Data, DeriveInput, Error, Fields, LitStr, Result, Type};
 pub fn expand(input: TokenStream) -> Result<TokenStream> {
     let input: DeriveInput = syn::parse2(input)?;
     let name = &input.ident;
-    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+    // A generic type has a schema when its parameters do.
+    let mut generics = input.generics.clone();
+    for parameter in generics.type_params_mut() {
+        parameter
+            .bounds
+            .push(syn::parse_quote!(::rest_rs::openapi::Schema));
+    }
+    let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
     let rename_all = serde_options(&input.attrs)?.rename_all;
     let description = docs(&input.attrs);
 
@@ -31,18 +38,23 @@ pub fn expand(input: TokenStream) -> Result<TokenStream> {
                 });
                 let ty = &field.ty;
                 let required = !is_option(ty) && !options.has_default;
-                let describe = match docs(&field.attrs) {
-                    Some(text) => quote! {
+                let mut extras = validation_keywords(&field.attrs, ty)?;
+                if let Some(text) = docs(&field.attrs) {
+                    extras.push(quote!(map.insert("description".to_owned(), #text.into());));
+                }
+                let annotate = if extras.is_empty() {
+                    quote!()
+                } else {
+                    quote! {
                         if let ::rest_rs::__private::serde_json::Value::Object(map) = &mut schema {
-                            map.insert("description".to_owned(), #text.into());
+                            #(#extras)*
                         }
-                    },
-                    None => quote!(),
+                    }
                 };
                 inserts.push(quote! {
                     #[allow(unused_mut)]
-                    let mut schema = <#ty as ::rest_rs::openapi::Schema>::schema();
-                    #describe
+                    let mut schema = <#ty as ::rest_rs::openapi::Schema>::schema(components);
+                    #annotate
                     properties.insert(#key.to_owned(), schema);
                     if #required {
                         required.push(::rest_rs::__private::serde_json::Value::from(#key));
@@ -87,15 +99,94 @@ pub fn expand(input: TokenStream) -> Result<TokenStream> {
         Some(text) => quote!(schema.insert("description".to_owned(), #text.into());),
         None => quote!(),
     };
+    let component = name.to_string();
     Ok(quote! {
         impl #impl_generics ::rest_rs::openapi::Schema for #name #ty_generics #where_clause {
-            fn schema() -> ::rest_rs::__private::serde_json::Value {
-                let mut schema = { #body };
-                #describe
-                ::rest_rs::__private::serde_json::Value::Object(schema)
+            fn schema(
+                components: &mut ::rest_rs::openapi::Components,
+            ) -> ::rest_rs::__private::serde_json::Value {
+                components.named::<Self>(#component, |components| {
+                    let _ = &components;
+                    let mut schema = { #body };
+                    #describe
+                    ::rest_rs::__private::serde_json::Value::Object(schema)
+                })
             }
         }
     })
+}
+
+/// JSON Schema keywords for the `#[validate(..)]` rules of a field, so the
+/// document states what the server enforces.
+fn validation_keywords(attrs: &[Attribute], ty: &Type) -> Result<Vec<TokenStream>> {
+    let kind = kind_of(ty);
+    let mut keywords = Vec::new();
+    for attr in attrs.iter().filter(|attr| attr.path().is_ident("validate")) {
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("length") || meta.path.is_ident("range") {
+                let (min_key, max_key) = match (meta.path.is_ident("range"), kind) {
+                    (true, _) => (Some("minimum"), Some("maximum")),
+                    (false, Kind::String) => (Some("minLength"), Some("maxLength")),
+                    (false, Kind::Array) => (Some("minItems"), Some("maxItems")),
+                    (false, Kind::Other) => (None, None),
+                };
+                meta.parse_nested_meta(|bound| {
+                    let value: syn::Expr = bound.value()?.parse()?;
+                    let key = if bound.path.is_ident("min") { min_key } else { max_key };
+                    if let Some(key) = key {
+                        keywords.push(quote! {
+                            map.insert(#key.to_owned(), ::rest_rs::__private::serde_json::json!(#value));
+                        });
+                    }
+                    Ok(())
+                })?;
+            } else if meta.path.is_ident("not_blank") {
+                keywords.push(quote! {
+                    map.entry("minLength".to_owned()).or_insert_with(|| 1.into());
+                });
+            } else if meta.path.is_ident("email") {
+                keywords.push(quote!(map.insert("format".to_owned(), "email".into());));
+            } else if meta.input.peek(syn::Token![=]) {
+                // `custom = path`: nothing to say in a schema.
+                meta.value()?.parse::<syn::Expr>()?;
+            }
+            Ok(())
+        })?;
+    }
+    Ok(keywords)
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    String,
+    Array,
+    Other,
+}
+
+/// Whether a field is text or a list, looking through `Option`.
+fn kind_of(ty: &Type) -> Kind {
+    let Type::Path(path) = ty else {
+        return Kind::Other;
+    };
+    let Some(segment) = path.path.segments.last() else {
+        return Kind::Other;
+    };
+    match segment.ident.to_string().as_str() {
+        "String" | "str" => Kind::String,
+        "Vec" => Kind::Array,
+        "Option" => match &segment.arguments {
+            syn::PathArguments::AngleBracketed(arguments) => arguments
+                .args
+                .iter()
+                .find_map(|argument| match argument {
+                    syn::GenericArgument::Type(inner) => Some(kind_of(inner)),
+                    _ => None,
+                })
+                .unwrap_or(Kind::Other),
+            _ => Kind::Other,
+        },
+        _ => Kind::Other,
+    }
 }
 
 fn unsupported(input: &DeriveInput) -> Error {
@@ -139,10 +230,33 @@ fn serde_options(attrs: &[Attribute]) -> Result<SerdeOptions> {
     let mut options = SerdeOptions::default();
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("serde")) {
         attr.parse_nested_meta(|meta| {
+            // `rename = "a"` or `rename(serialize = "a", deserialize = "b")`.
+            let name = |meta: &syn::meta::ParseNestedMeta| -> Result<Option<String>> {
+                if meta.input.peek(syn::Token![=]) {
+                    return Ok(Some(meta.value()?.parse::<LitStr>()?.value()));
+                }
+                let (mut serialize, mut deserialize) = (None, None);
+                meta.parse_nested_meta(|direction| {
+                    let value = direction.value()?.parse::<LitStr>()?.value();
+                    if direction.path.is_ident("deserialize") {
+                        deserialize = Some(value);
+                    } else {
+                        serialize = Some(value);
+                    }
+                    Ok(())
+                })?;
+                // One schema describes both directions: prefer what the
+                // server accepts.
+                Ok(deserialize.or(serialize))
+            };
             if meta.path.is_ident("rename") {
-                options.rename = Some(meta.value()?.parse::<LitStr>()?.value());
+                options.rename = name(&meta)?;
             } else if meta.path.is_ident("rename_all") {
-                options.rename_all = Some(meta.value()?.parse::<LitStr>()?.value());
+                options.rename_all = name(&meta)?;
+            } else if meta.path.is_ident("flatten") {
+                return Err(meta.error(
+                    "`#[derive(Schema)]` cannot describe `#[serde(flatten)]`; implement `rest_rs::openapi::Schema` by hand for this type",
+                ));
             } else if meta.path.is_ident("skip") || meta.path.is_ident("skip_serializing") {
                 options.skip = true;
             } else if meta.path.is_ident("default") {
@@ -155,7 +269,12 @@ fn serde_options(attrs: &[Attribute]) -> Result<SerdeOptions> {
                 // An option we do not interpret: consume its value.
                 meta.value()?.parse::<syn::Expr>()?;
             } else if meta.input.peek(syn::token::Paren) {
-                meta.parse_nested_meta(|_| Ok(()))?;
+                meta.parse_nested_meta(|inner| {
+                    if inner.input.peek(syn::Token![=]) {
+                        inner.value()?.parse::<syn::Expr>()?;
+                    }
+                    Ok(())
+                })?;
             }
             Ok(())
         })?;

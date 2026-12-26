@@ -144,6 +144,7 @@ fn expand_route(
     let mut guards = args.guards.clone();
     let mut interceptors = args.interceptors.clone();
     let mut kept = Vec::new();
+    let mut status: Option<u16> = None;
     for attr in std::mem::take(&mut function.attrs) {
         if let Some((_, method)) = METHODS.iter().find(|(name, _)| attr.path().is_ident(name)) {
             if route.is_some() {
@@ -161,6 +162,16 @@ fn expand_route(
             let extra = attr.parse_args_with(Punctuated::<Type, Token![,]>::parse_terminated)?;
             needed.extend(extra.iter().cloned());
             guards.extend(extra);
+        } else if attr.path().is_ident("status") {
+            let literal = attr.parse_args::<syn::LitInt>()?;
+            let code: u16 = literal.base10_parse()?;
+            if !(200..400).contains(&code) {
+                return Err(Error::new(
+                    literal.span(),
+                    "`#[status(..)]` is the status of a successful response: 200-399. Return an `Error` for failures",
+                ));
+            }
+            status = Some(code);
         } else if attr.path().is_ident("intercept") {
             let extra = attr.parse_args_with(Punctuated::<Type, Token![,]>::parse_terminated)?;
             needed.extend(extra.iter().cloned());
@@ -356,11 +367,28 @@ fn expand_route(
         .map(|i| format_ident!("__interceptor_{i}"))
         .collect();
 
+    // `#[status(201)]` replaces the default `200`; a status the handler
+    // chose itself, and every error, is left alone.
+    let set_status = match status {
+        Some(code) => quote! {
+            if __res.status == ::rest_rs::StatusCode::OK {
+                if let ::std::result::Result::Ok(__status) = ::rest_rs::StatusCode::from_u16(#code) {
+                    __res.status = __status;
+                }
+            }
+        },
+        None => quote!(),
+    };
+    let doc_status = status.unwrap_or(200);
+
     // Extract the arguments, call the method, turn the output into a response.
     let invoke = quote! {
         #(#extract)*
         let __out = __this.#name(#(#call_args),*).await;
-        ::rest_rs::Result::<::rest_rs::Response>::Ok(::rest_rs::IntoResponse::into_response(__out))
+        #[allow(unused_mut)]
+        let mut __res = ::rest_rs::IntoResponse::into_response(__out);
+        #set_status
+        ::rest_rs::Result::<::rest_rs::Response>::Ok(__res)
     };
 
     // Without interceptors the handler runs inline. With interceptors it
@@ -398,6 +426,7 @@ fn expand_route(
                 query: #doc_query,
                 body: #doc_body,
                 response: #doc_response,
+                status: #doc_status,
                 guarded: #guarded,
             });
             #(let #guard_vars = <__M as ::rest_rs::Has<#guards>>::resolve(__container).await?;)*

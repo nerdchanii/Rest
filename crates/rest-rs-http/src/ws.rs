@@ -98,15 +98,29 @@ impl Options {
 /// An open WebSocket.
 pub struct WebSocket {
     inner: WebSocketStream<TokioIo<Upgraded>>,
+    guard: Option<crate::server::ConnectionGuard>,
 }
 
 impl WebSocket {
     /// The next message, or `None` once the peer has closed the socket.
     /// An `Err` means the connection broke or the peer violated the
     /// protocol; the socket is unusable afterwards.
+    ///
+    /// When the server shuts down, the socket is closed and this returns
+    /// `None`, so a handler that loops on `recv` ends by itself.
     pub async fn recv(&mut self) -> Option<Result<Message>> {
         loop {
-            return match self.inner.next().await? {
+            let next = match &mut self.guard {
+                Some(guard) => tokio::select! {
+                    next = self.inner.next() => next,
+                    _ = stopping(&mut guard.shutdown) => {
+                        let _ = self.inner.close(None).await;
+                        return None;
+                    }
+                },
+                None => self.inner.next().await,
+            };
+            return match next? {
                 Ok(Raw::Text(text)) => Some(Ok(Message::Text(text.as_str().to_owned()))),
                 Ok(Raw::Binary(bytes)) => Some(Ok(Message::Binary(bytes))),
                 Ok(Raw::Close(_)) => None,
@@ -181,14 +195,17 @@ where
 
     if let Some(allowed) = &options.allowed_origins {
         let origin = req.header("origin").unwrap_or("");
+        // An origin never ends in `/`; forgive one in the configuration.
         if !allowed
             .iter()
-            .any(|candidate| candidate.eq_ignore_ascii_case(origin))
+            .any(|candidate| candidate.trim_end_matches('/').eq_ignore_ascii_case(origin))
         {
             return Err(Error::forbidden("origin not allowed"));
         }
     }
 
+    // Keeps the connection slot and hears about shutdown.
+    let guard = req.extension::<crate::server::ConnectionGuard>().cloned();
     let on_upgrade = req.take_extension::<OnUpgrade>().ok_or_else(|| {
         Error::internal(
             "this connection cannot be upgraded (requests built by hand cannot open a websocket)",
@@ -207,7 +224,7 @@ where
                     Some(config),
                 )
                 .await;
-                handler(WebSocket { inner }).await;
+                handler(WebSocket { inner, guard }).await;
             }
             Err(e) => tracing::debug!(error = %e, "websocket upgrade failed"),
         }
@@ -217,4 +234,17 @@ where
         .with_header(header::CONNECTION, HeaderValue::from_static("upgrade"))
         .with_header(header::UPGRADE, HeaderValue::from_static("websocket"))
         .with_header(header::SEC_WEBSOCKET_ACCEPT, accept))
+}
+
+/// Completes when the server starts shutting down.
+async fn stopping(shutdown: &mut tokio::sync::watch::Receiver<bool>) {
+    loop {
+        if *shutdown.borrow() {
+            return;
+        }
+        if shutdown.changed().await.is_err() {
+            // The server is gone without announcing shutdown: nothing to wait for.
+            return std::future::pending().await;
+        }
+    }
 }

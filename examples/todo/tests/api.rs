@@ -97,6 +97,7 @@ async fn bad_input_is_a_4xx_not_a_crash() {
         .handle(
             Request::post("/todos")
                 .with_header("authorization", "Bearer ada")
+                .with_header("content-type", "application/json")
                 .with_body("{not json"),
         )
         .await;

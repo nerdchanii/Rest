@@ -156,3 +156,19 @@ async fn streamed_responses_stay_streamed() {
     assert!(res.is_streaming());
     assert_eq!(res.into_bytes().await.unwrap(), "chunk 0;chunk 1;chunk 2;");
 }
+
+#[tokio::test]
+async fn a_layer_on_a_nested_router_keeps_path_parameters() {
+    let items = Router::new()
+        .middleware(layer(SetResponseHeaderLayer::overriding(
+            header::SERVER,
+            HeaderValue::from_static("rest-rs"),
+        )))
+        .get("/{id}", |req: Request| async move {
+            req.param::<u32>("id").map(|id| format!("item {id}"))
+        });
+    let app = Router::new().nest("/items", items).build().unwrap();
+    let res = app.handle(Request::get("/items/7")).await;
+    assert_eq!(res.headers["server"], "rest-rs");
+    assert_eq!(res.body_text(), "item 7");
+}

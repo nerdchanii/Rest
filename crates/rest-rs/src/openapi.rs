@@ -13,6 +13,9 @@
 //! Routes, path parameters, headers and cookies are always described.
 //! Request bodies, query strings and responses are described when their
 //! type implements [`Schema`] — add `#[derive(Schema)]` to your DTOs.
+//!
+//! [`Application::swagger_ui`](crate::Application::swagger_ui) adds a page
+//! to browse the document.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -39,13 +42,71 @@ use serde_json::{json, Map, Value};
     note = "add `#[derive(Schema)]` to `{Self}`"
 )]
 pub trait Schema {
-    fn schema() -> Value;
+    /// The JSON Schema of this type.
+    ///
+    /// Types with a name register themselves in `components` and return a
+    /// `$ref` to it; simple types return their schema directly and ignore
+    /// the argument.
+    fn schema(components: &mut Components) -> Value;
+}
+
+/// The named schemas of a document: its `components.schemas`.
+#[derive(Debug, Default)]
+pub struct Components {
+    schemas: BTreeMap<String, Value>,
+    /// Rust type name → the name it is registered under.
+    names: HashMap<&'static str, String>,
+}
+
+impl Components {
+    /// Register the schema of the type `T` under `name` and return a
+    /// reference to it. `build` runs only the first time `T` is seen, so
+    /// types that contain themselves are fine.
+    ///
+    /// Two different types with the same name get distinct entries
+    /// (`User`, `User2`).
+    pub fn named<T: ?Sized>(
+        &mut self,
+        name: &str,
+        build: impl FnOnce(&mut Self) -> Value,
+    ) -> Value {
+        let key = std::any::type_name::<T>();
+        if let Some(existing) = self.names.get(key) {
+            return reference(existing);
+        }
+        let mut unique = name.to_owned();
+        let mut suffix = 2;
+        while self.schemas.contains_key(&unique) {
+            unique = format!("{name}{suffix}");
+            suffix += 1;
+        }
+        self.names.insert(key, unique.clone());
+        // Reserve the name before building: a recursive type refers to itself.
+        self.schemas.insert(unique.clone(), Value::Null);
+        let schema = build(self);
+        self.schemas.insert(unique.clone(), schema);
+        reference(&unique)
+    }
+
+    /// Follow a `$ref` produced by [`Components::named`]; other schemas are
+    /// returned as they are.
+    fn resolve<'a>(&'a self, schema: &'a Value) -> &'a Value {
+        schema["$ref"]
+            .as_str()
+            .and_then(|path| path.strip_prefix("#/components/schemas/"))
+            .and_then(|name| self.schemas.get(name))
+            .unwrap_or(schema)
+    }
+}
+
+fn reference(name: &str) -> Value {
+    json!({ "$ref": format!("#/components/schemas/{name}") })
 }
 
 macro_rules! primitive {
     ($($ty:ty => $schema:tt),* $(,)?) => {
         $(impl Schema for $ty {
-            fn schema() -> Value {
+            fn schema(_components: &mut Components) -> Value {
                 json!($schema)
             }
         })*
@@ -73,52 +134,52 @@ primitive! {
 }
 
 impl<T: Schema + ?Sized> Schema for &T {
-    fn schema() -> Value {
-        T::schema()
+    fn schema(components: &mut Components) -> Value {
+        T::schema(components)
     }
 }
 
 impl<T: Schema + ?Sized> Schema for Box<T> {
-    fn schema() -> Value {
-        T::schema()
+    fn schema(components: &mut Components) -> Value {
+        T::schema(components)
     }
 }
 
 impl<T: Schema + ?Sized> Schema for Arc<T> {
-    fn schema() -> Value {
-        T::schema()
+    fn schema(components: &mut Components) -> Value {
+        T::schema(components)
     }
 }
 
 /// An optional value has the schema of its content; "may be absent" is
 /// expressed by the field not being `required`.
 impl<T: Schema> Schema for Option<T> {
-    fn schema() -> Value {
-        T::schema()
+    fn schema(components: &mut Components) -> Value {
+        T::schema(components)
     }
 }
 
 impl<T: Schema> Schema for Vec<T> {
-    fn schema() -> Value {
-        json!({ "type": "array", "items": T::schema() })
+    fn schema(components: &mut Components) -> Value {
+        json!({ "type": "array", "items": T::schema(components) })
     }
 }
 
 impl<T: Schema> Schema for [T] {
-    fn schema() -> Value {
-        json!({ "type": "array", "items": T::schema() })
+    fn schema(components: &mut Components) -> Value {
+        json!({ "type": "array", "items": T::schema(components) })
     }
 }
 
 impl<T: Schema> Schema for HashMap<String, T> {
-    fn schema() -> Value {
-        json!({ "type": "object", "additionalProperties": T::schema() })
+    fn schema(components: &mut Components) -> Value {
+        json!({ "type": "object", "additionalProperties": T::schema(components) })
     }
 }
 
 impl<T: Schema> Schema for BTreeMap<String, T> {
-    fn schema() -> Value {
-        json!({ "type": "object", "additionalProperties": T::schema() })
+    fn schema(components: &mut Components) -> Value {
+        json!({ "type": "object", "additionalProperties": T::schema(components) })
     }
 }
 
@@ -166,9 +227,11 @@ pub struct Operation {
     pub docs: &'static str,
     pub parameters: Vec<Parameter>,
     /// The schema of the `#[query]` struct.
-    pub query: Option<Value>,
-    pub body: Option<Value>,
-    pub response: Option<Value>,
+    pub query: Option<SchemaFn>,
+    pub body: Option<SchemaFn>,
+    pub response: Option<SchemaFn>,
+    /// The status of a successful response, from `#[status(..)]`.
+    pub status: u16,
     pub guarded: bool,
 }
 
@@ -179,8 +242,12 @@ pub struct Parameter {
     /// `path`, `header` or `cookie`.
     pub location: &'static str,
     pub required: bool,
-    pub schema: Option<Value>,
+    pub schema: Option<SchemaFn>,
 }
+
+/// Builds the schema of one type.
+#[doc(hidden)]
+pub type SchemaFn = fn(&mut Components) -> Value;
 
 /// The standard error body every failing route answers with.
 fn error_schema() -> Value {
@@ -202,6 +269,11 @@ fn openapi_path(path: &str) -> String {
 }
 
 pub(crate) fn document(info: &Info, operations: &[Operation]) -> Value {
+    let mut components = Components::default();
+    components
+        .schemas
+        .insert("Error".to_owned(), error_schema());
+
     let mut paths: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
     for operation in operations {
         let (summary, description) = match operation.docs.split_once("\n\n") {
@@ -213,16 +285,22 @@ pub(crate) fn document(info: &Info, operations: &[Operation]) -> Value {
             .parameters
             .iter()
             .map(|parameter| {
+                let schema = match parameter.schema {
+                    Some(schema) => schema(&mut components),
+                    None => json!({ "type": "string" }),
+                };
                 json!({
                     "name": parameter.name.trim_start_matches('*'),
                     "in": parameter.location,
                     "required": parameter.required,
-                    "schema": parameter.schema.clone().unwrap_or_else(|| json!({ "type": "string" })),
+                    "schema": schema,
                 })
             })
             .collect();
         // Each property of the query struct is one query parameter.
-        if let Some(query) = &operation.query {
+        if let Some(query) = operation.query {
+            let schema = query(&mut components);
+            let query = components.resolve(&schema);
             let required: Vec<&str> = query["required"]
                 .as_array()
                 .into_iter()
@@ -239,24 +317,28 @@ pub(crate) fn document(info: &Info, operations: &[Operation]) -> Value {
             }
         }
 
-        let success = match &operation.response {
-            Some(schema) => json!({
+        let success = match operation.response {
+            // `204 No Content` and `304 Not Modified` never carry a body.
+            Some(schema) if !matches!(operation.status, 204 | 304) => json!({
                 "description": "Success",
-                "content": { "application/json": { "schema": schema } }
+                "content": { "application/json": { "schema": schema(&mut components) } }
             }),
-            None => json!({ "description": "Success" }),
+            _ => json!({ "description": "Success" }),
         };
+        let mut responses = Map::new();
+        responses.insert(operation.status.to_string(), success);
+        responses.insert(
+            "default".to_owned(),
+            json!({
+                "description": "Error",
+                "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+            }),
+        );
         let mut entry = json!({
             "operationId": format!("{}_{}", operation.tag, operation.id),
             "tags": [operation.tag],
             "parameters": parameters,
-            "responses": {
-                "200": success,
-                "default": {
-                    "description": "Error",
-                    "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
-                }
-            }
+            "responses": responses,
         });
         if !summary.is_empty() {
             entry["summary"] = summary.replace('\n', " ").into();
@@ -264,10 +346,10 @@ pub(crate) fn document(info: &Info, operations: &[Operation]) -> Value {
         if !description.is_empty() {
             entry["description"] = description.into();
         }
-        if let Some(body) = &operation.body {
+        if let Some(body) = operation.body {
             entry["requestBody"] = json!({
                 "required": true,
-                "content": { "application/json": { "schema": body } }
+                "content": { "application/json": { "schema": body(&mut components) } }
             });
         }
         if operation.guarded && info.bearer_auth {
@@ -279,7 +361,7 @@ pub(crate) fn document(info: &Info, operations: &[Operation]) -> Value {
             .insert(operation.method.to_ascii_lowercase(), entry);
     }
 
-    let mut components = json!({ "schemas": { "Error": error_schema() } });
+    let mut components = json!({ "schemas": components.schemas });
     if info.bearer_auth {
         components["securitySchemes"] =
             json!({ "bearerAuth": { "type": "http", "scheme": "bearer" } });
@@ -296,14 +378,39 @@ pub(crate) fn document(info: &Info, operations: &[Operation]) -> Value {
     document
 }
 
+/// A page that shows the document at `spec_path` with Swagger UI.
+pub(crate) fn swagger_ui(title: &str, spec_path: &str) -> String {
+    let title = title.replace('&', "&amp;").replace('<', "&lt;");
+    let spec = serde_json::to_string(spec_path)
+        .unwrap_or_default()
+        .replace('<', "\\u003c");
+    format!(
+        r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css">
+</head>
+<body>
+<div id="swagger-ui"></div>
+<script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js" crossorigin></script>
+<script>
+window.ui = SwaggerUIBundle({{ url: {spec}, dom_id: "#swagger-ui" }});
+</script>
+</body>
+</html>
+"##
+    )
+}
+
 /// Finds the schema of a type if it has one, without requiring it.
 #[doc(hidden)]
 pub mod __private {
     use std::marker::PhantomData;
 
-    use serde_json::Value;
-
-    use super::Schema;
+    use super::{Schema, SchemaFn};
 
     pub struct Probe<T: ?Sized>(PhantomData<T>);
 
@@ -316,14 +423,14 @@ pub mod __private {
 
     /// Chosen when `T: Schema`: inherent methods win over trait methods.
     impl<T: Schema + ?Sized> Probe<T> {
-        pub fn schema(&self) -> Option<Value> {
-            Some(T::schema())
+        pub fn schema(&self) -> Option<SchemaFn> {
+            Some(T::schema)
         }
     }
 
     /// The fallback for every other type.
     pub trait NoSchema {
-        fn schema(&self) -> Option<Value> {
+        fn schema(&self) -> Option<SchemaFn> {
             None
         }
     }

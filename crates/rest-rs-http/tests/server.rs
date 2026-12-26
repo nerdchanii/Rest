@@ -288,3 +288,62 @@ async fn handlers_can_see_the_client_address() {
     let response = exchange(server.addr, &get("/whoami")).await;
     assert!(response.ends_with("127.0.0.1"), "{response}");
 }
+
+#[tokio::test]
+async fn requests_still_running_after_the_grace_period_are_aborted() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let finished = Arc::new(AtomicBool::new(false));
+    let flag = finished.clone();
+    let app = Router::new()
+        .get("/slow", move |_req: Request| {
+            let flag = flag.clone();
+            async move {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                flag.store(true, Ordering::SeqCst);
+                "done"
+            }
+        })
+        .build()
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, stopped) = oneshot::channel::<()>();
+    let server = Server::new(app).shutdown_grace(Duration::from_millis(50));
+    let done = tokio::spawn(server.serve(listener, async {
+        let _ = stopped.await;
+    }));
+
+    let in_flight = tokio::spawn(async move { exchange(addr, &get("/slow")).await });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    stop.send(()).unwrap();
+    done.await.unwrap().unwrap();
+
+    // Once `serve` has returned nothing of the request may still run:
+    // the caller is free to close pools the handler would have used.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        !finished.load(Ordering::SeqCst),
+        "the handler outlived the server"
+    );
+    assert!(!in_flight.await.unwrap().contains("done"));
+}
+
+#[tokio::test]
+async fn a_stalled_request_body_is_answered_with_408() {
+    let server = start(|s| s.body_read_timeout(Duration::from_millis(100))).await;
+    let mut stream = TcpStream::connect(server.addr).await.unwrap();
+    // Ten bytes are promised, three arrive.
+    stream
+        .write_all(b"POST /echo HTTP/1.1\r\nhost: x\r\ncontent-length: 10\r\n\r\nabc")
+        .await
+        .unwrap();
+    let mut response = vec![0u8; 512];
+    let read = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut response))
+        .await
+        .expect("the server must not wait forever")
+        .unwrap();
+    let response = String::from_utf8_lossy(&response[..read]).into_owned();
+    assert!(response.starts_with("HTTP/1.1 408"), "{response}");
+}

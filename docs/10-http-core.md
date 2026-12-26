@@ -37,7 +37,7 @@ async fn main() -> Result<()> {
 |---|---|---|
 | `req.param::<T>("id")` | 경로 파라미터 | `400` |
 | `req.query::<T>()` | 쿼리 문자열 | `400` |
-| `req.json::<T>().await` | JSON 본문 | `400`, `content-type`이 JSON이 아니면 `415` |
+| `req.json::<T>().await` | JSON 본문 | `400`, `content-type`이 JSON이 아니거나 없으면 `415` |
 | `req.form::<T>().await` | 폼 본문 | `400` |
 | `req.bytes().await` | 본문 전체 | 한도 초과 시 `413` |
 | `req.header("name")` | 헤더 (`Option<&str>`) | |

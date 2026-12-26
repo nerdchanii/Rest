@@ -28,6 +28,7 @@ Application::create::<AppModule>()
 | 쿼리 파라미터 | `#[query]` 구조체의 필드 | 타입이 `Schema`일 때 |
 | 요청 본문 | `#[body]` 타입 | 타입이 `Schema`일 때 |
 | 응답 본문 | 반환 타입 안의 `Json<T>` | `T`가 `Schema`일 때 |
+| 성공 상태 코드 | `#[status(201)]` | 없으면 `200` |
 | 에러 응답 | 공통 에러 형식 | 항상 |
 | 인증 필요 표시 | 가드가 있는 라우트 | `Info::bearer_auth()`를 켰을 때 |
 
@@ -67,7 +68,6 @@ pub enum Status {
 | `#[serde(rename)]`, `rename_all`, `skip`, `default` | 반영 |
 
 - 데이터가 있는 enum, 튜플 구조체는 derive할 수 없습니다. `Schema`를 직접 구현합니다.
-- `#[serde(flatten)]`, `#[serde(tag = ..)]`는 반영되지 않습니다.
 
 ### 테스트에서 문서 확인
 
@@ -79,14 +79,55 @@ assert!(document["paths"]["/todos/{id}"]["get"].is_object());
 
 - 문서를 파일로 저장해 두고 비교하면 API가 의도치 않게 바뀌는 것을 잡을 수 있습니다.
 
+### 성공 상태 코드: `#[status]`
+
+```rust
+#[post]
+#[status(201)]
+async fn create(&self, #[body] dto: CreateTodo) -> Result<Json<Todo>> { /* ... */ }
+
+#[delete("/{id}")]
+#[status(204)]
+async fn remove(&self, #[param] id: u64) -> Result<()> { /* ... */ }
+```
+
+- 실제 응답의 상태 코드가 바뀌고, 문서에도 그 코드로 적힙니다.
+- 핸들러가 `200`으로 끝났을 때만 적용됩니다. 에러와, 핸들러가 직접 정한 상태 코드는 그대로입니다.
+- `200`~`399`만 쓸 수 있습니다. 그 밖의 값은 컴파일 에러입니다.
+
+### 스키마 공유와 검증 규칙
+
+- `#[derive(Schema)]`한 타입은 `components.schemas`에 한 번만 정의되고, 쓰이는 곳에서는 `$ref`로 가리킵니다. 자기 자신을 포함하는 타입도 됩니다.
+- 이름이 같은 타입이 둘이면 `User`, `User2`처럼 구분됩니다.
+- `#[validate(..)]` 규칙이 스키마에 반영됩니다.
+
+| 규칙 | 스키마 |
+|---|---|
+| `length(min, max)` (문자열) | `minLength`, `maxLength` |
+| `length(min, max)` (`Vec`) | `minItems`, `maxItems` |
+| `range(min, max)` | `minimum`, `maximum` |
+| `not_blank` | `minLength: 1` |
+| `email` | `format: email` |
+
+### Swagger UI
+
+```rust
+.openapi("/openapi.json", Info::new("Todo API", "1.0.0"))
+.swagger_ui("/docs", "/openapi.json")
+```
+
+- `/docs`에서 문서를 보고 요청을 보내 볼 수 있습니다.
+- 화면 파일은 `unpkg.com` CDN에서 불러옵니다. 바이너리에 포함되지 않지만, 브라우저가 인터넷에 연결돼 있어야 합니다.
+- `security_headers`에 엄격한 CSP를 직접 넣었다면 이 페이지가 막힐 수 있습니다.
+
 ### 한계
 
-- 성공 응답은 항상 `200`으로 적힙니다. 실제로 `201`이나 `204`를 반환해도 구분하지 못합니다.
-- 스키마는 `$ref`로 공유되지 않고 쓰이는 곳마다 그대로 들어갑니다. 문서가 커질 수 있습니다.
-- 검증 규칙(`#[validate(length(max = 100))]`)은 스키마에 반영되지 않습니다.
+- 에러 응답은 상태 코드별로 나뉘지 않고 `default` 하나로 적힙니다.
+- `custom` 검증 규칙은 스키마에 나타나지 않습니다.
+- `#[serde(flatten)]`이 있는 타입은 derive할 수 없습니다(컴파일 에러). `Schema`를 직접 구현합니다.
+- `Schema`를 직접 구현할 때의 시그니처는 `fn schema(components: &mut Components) -> Value`입니다.
 - `Router`에 직접 추가한 라우트(`configure`)는 문서에 나오지 않습니다.
-- Swagger UI 화면은 내장하지 않았습니다. 문서 URL을 외부 도구에 넣어 봅니다.
-- 문서는 인증 없이 열립니다. 숨겨야 하면 내부망에서만 노출하거나 운영에서는 `openapi(..)`를 호출하지 않습니다.
+- 문서와 Swagger UI는 인증 없이 열립니다. 숨겨야 하면 내부망에서만 노출하거나 운영에서는 호출하지 않습니다.
 
 ## tower 레이어 사용
 

@@ -55,19 +55,21 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
 
     // Every attempt works on its own copy of the arguments.
     let mut arguments = Vec::new();
-    for input in &function.sig.inputs {
+    for input in &mut function.sig.inputs {
         let FnArg::Typed(argument) = input else {
             continue;
         };
-        let Pat::Ident(name) = &*argument.pat else {
+        let Pat::Ident(name) = &mut *argument.pat else {
             return Err(Error::new(
                 argument.pat.span(),
                 "`#[retry]` needs plain argument names",
             ));
         };
-        arguments.push(name.ident.clone());
+        // `mut` moves to the per-attempt copy; the original is only cloned.
+        arguments.push((name.mutability.take(), name.ident.clone()));
     }
 
+    let (mutability, arguments): (Vec<_>, Vec<_>) = arguments.into_iter().unzip();
     let method = function.sig.ident.to_string();
     let delay_ms = delay_ms.map(|delay| quote!(#delay)).unwrap_or(quote!(0));
     let when = when
@@ -81,7 +83,7 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
             loop {
                 #[allow(unused_variables)]
                 let __result = async {
-                    #(let #arguments = ::core::clone::Clone::clone(&#arguments);)*
+                    #(let #mutability #arguments = ::core::clone::Clone::clone(&#arguments);)*
                     #block
                 }
                 .await;
