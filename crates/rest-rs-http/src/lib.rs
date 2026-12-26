@@ -44,7 +44,7 @@ pub mod tower;
 #[cfg(feature = "ws")]
 pub mod ws;
 
-pub use blocking::blocking;
+pub use blocking::{blocking, try_blocking};
 pub use cookie::{Cookie, SameSite};
 pub use error::{Error, Result};
 pub use request::Request;

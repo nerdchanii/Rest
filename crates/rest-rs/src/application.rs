@@ -102,9 +102,23 @@ impl Application {
 
     /// Finish without binding a port. Tests call [`App::handle`] on the result.
     ///
-    /// `on_shutdown` hooks do not run for an app built this way.
+    /// `on_shutdown` hooks do not run for an app built this way; use
+    /// [`Application::build_with_shutdown`] when they matter.
     pub fn build(self) -> Result<App> {
         self.router.build()
+    }
+
+    /// Like [`Application::build`], and also returns the handle that runs
+    /// the `on_shutdown` hooks: for tests of providers that start
+    /// background work or hold connections.
+    ///
+    /// ```ignore
+    /// let (app, shutdown) = Application::create::<AppModule>().await?.build_with_shutdown()?;
+    /// // ... app.handle(..) ...
+    /// shutdown.run().await;
+    /// ```
+    pub fn build_with_shutdown(self) -> Result<(App, Shutdown)> {
+        Ok((self.router.build()?, Shutdown { hooks: self.hooks }))
     }
 
     /// Serve until Ctrl-C or `SIGTERM`, let in-flight requests finish, then
@@ -164,5 +178,20 @@ impl<M: Module> ApplicationBuilder<M> {
             operations,
             configure_server: Box::new(|server| server),
         })
+    }
+}
+
+/// Runs the `on_shutdown` lifecycle hooks of an application built with
+/// [`Application::build_with_shutdown`].
+pub struct Shutdown {
+    hooks: Vec<LifecycleHook>,
+}
+
+impl Shutdown {
+    /// Run every `on_shutdown` hook, last registered first.
+    pub async fn run(self) {
+        for hook in self.hooks.iter().rev() {
+            hook.shutdown().await;
+        }
     }
 }

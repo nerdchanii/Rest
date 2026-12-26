@@ -177,8 +177,16 @@ impl Scheduler {
             .push(handle);
     }
 
-    /// Stop scheduling and wait for runs in progress to finish.
+    /// Stop scheduling and wait for runs in progress to finish, for at most
+    /// 30 seconds; see [`Scheduler::shutdown_within`].
     pub async fn shutdown(&self) {
+        self.shutdown_within(Duration::from_secs(30)).await;
+    }
+
+    /// Stop scheduling and wait up to `grace` for runs in progress. A run
+    /// still going after that is aborted, so a stuck job cannot keep the
+    /// process from exiting.
+    pub async fn shutdown_within(&self, grace: Duration) {
         self.stop.send_replace(true);
         let jobs = std::mem::take(
             &mut *self
@@ -186,8 +194,14 @@ impl Scheduler {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()),
         );
-        for job in jobs {
-            let _ = job.await;
+        let deadline = tokio::time::Instant::now() + grace;
+        for mut job in jobs {
+            if tokio::time::timeout_at(deadline, &mut job).await.is_err() {
+                tracing::warn!(
+                    "a scheduled job did not finish within the shutdown grace period; aborting it"
+                );
+                job.abort();
+            }
         }
     }
 }

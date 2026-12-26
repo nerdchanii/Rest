@@ -59,6 +59,7 @@ impl Message {
 pub struct Options {
     max_message_bytes: usize,
     allowed_origins: Option<Vec<String>>,
+    any_origin: bool,
 }
 
 impl Default for Options {
@@ -66,6 +67,7 @@ impl Default for Options {
         Self {
             max_message_bytes: 1024 * 1024,
             allowed_origins: None,
+            any_origin: false,
         }
     }
 }
@@ -83,8 +85,12 @@ impl Options {
     }
 
     /// Accept the socket only from pages on these origins, e.g.
-    /// `https://app.example.com`. Other origins, and browsers that send
+    /// `https://app.example.com`. Other origins, and clients that send
     /// none, are answered with `403`.
+    ///
+    /// Without this, a browser page may connect only from the site the
+    /// socket is served on (its `origin` must match the request's `host`);
+    /// clients that are not browsers send no `origin` and are accepted.
     pub fn allow_origins<I, S>(mut self, origins: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -93,6 +99,36 @@ impl Options {
         self.allowed_origins = Some(origins.into_iter().map(Into::into).collect());
         self
     }
+}
+
+impl Options {
+    /// Accept the socket from pages on any site.
+    ///
+    /// Browsers send the user's cookies with a WebSocket handshake whatever
+    /// site the page is from, so use this only for sockets that do not
+    /// rely on cookies to know who is connected.
+    pub fn allow_any_origin(mut self) -> Self {
+        self.any_origin = true;
+        self
+    }
+}
+
+/// Whether `origin` (`https://example.com:8443`) names the same host and
+/// port as the `host` header.
+fn same_origin(origin: &str, host: Option<&str>) -> bool {
+    let Some((_scheme, authority)) = origin.split_once("://") else {
+        return false;
+    };
+    host.is_some_and(|host| host.eq_ignore_ascii_case(authority))
+}
+
+/// A handshake key is 16 random bytes in base64: 22 characters and `==`.
+fn valid_key(key: &str) -> bool {
+    key.len() == 24
+        && key.ends_with("==")
+        && key[..22]
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/')
 }
 
 /// An open WebSocket.
@@ -190,18 +226,28 @@ where
     let key = req
         .header("sec-websocket-key")
         .ok_or_else(|| Error::bad_request("missing `sec-websocket-key`"))?;
+    if !valid_key(key) {
+        return Err(Error::bad_request("invalid `sec-websocket-key`"));
+    }
     let accept = HeaderValue::from_str(&derive_accept_key(key.as_bytes()))
         .map_err(|_| Error::bad_request("invalid `sec-websocket-key`"))?;
 
-    if let Some(allowed) = &options.allowed_origins {
-        let origin = req.header("origin").unwrap_or("");
+    let origin = req.header("origin");
+    let origin_allowed = if options.any_origin {
+        true
+    } else if let Some(allowed) = &options.allowed_origins {
         // An origin never ends in `/`; forgive one in the configuration.
-        if !allowed
+        let origin = origin.unwrap_or("");
+        allowed
             .iter()
             .any(|candidate| candidate.trim_end_matches('/').eq_ignore_ascii_case(origin))
-        {
-            return Err(Error::forbidden("origin not allowed"));
-        }
+    } else {
+        // By default a page may connect only from the site itself.
+        // Clients that are not browsers send no origin.
+        origin.is_none_or(|origin| same_origin(origin, req.header("host")))
+    };
+    if !origin_allowed {
+        return Err(Error::forbidden("origin not allowed"));
     }
 
     // Keeps the connection slot and hears about shutdown.

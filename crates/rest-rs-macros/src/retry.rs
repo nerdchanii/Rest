@@ -1,7 +1,7 @@
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::spanned::Spanned;
-use syn::{Error, Expr, FnArg, ImplItemFn, LitInt, Pat, Path, Result, ReturnType, Type};
+use syn::{Error, Expr, FnArg, ImplItemFn, LitInt, Pat, Path, Result, ReturnType};
 
 pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
     let mut times: Option<LitInt> = None;
@@ -41,12 +41,10 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
             "`#[retry]` only works on `async fn`",
         ));
     }
-    let returns_result = matches!(
-        &function.sig.output,
-        ReturnType::Type(_, ty) if matches!(&**ty, Type::Path(path)
-            if path.path.segments.last().is_some_and(|segment| segment.ident == "Result"))
-    );
-    if !returns_result {
+    // Only the obvious mistake is caught here. Whether the type really is
+    // a `Result` (it may be an alias such as `ApiResult<T>`) is checked by
+    // the compiler against the generated code.
+    if matches!(&function.sig.output, ReturnType::Default) {
         return Err(Error::new(
             function.sig.output.span(),
             "`#[retry]` needs a method that returns `Result`",

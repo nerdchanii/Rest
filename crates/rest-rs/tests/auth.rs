@@ -251,3 +251,29 @@ async fn sessions_expire() {
         .await
         .unwrap());
 }
+
+#[tokio::test]
+async fn sessions_end_at_their_maximum_lifetime_however_often_they_are_updated() {
+    let login = Login {
+        user: "ada".into(),
+        visits: 0,
+    };
+    let sessions = Sessions::new(Arc::new(MemorySessionStore::new()))
+        .ttl(Duration::from_secs(3600))
+        .max_lifetime(Duration::from_secs(2))
+        .secure(false);
+    let response = Response::no_content().with_cookie(sessions.start(&login).await.unwrap());
+    // The cookie does not outlive the session either.
+    assert!(response.headers["set-cookie"]
+        .to_str()
+        .unwrap()
+        .contains("Max-Age=2"));
+    let request = || Request::get("/").with_header("cookie", &cookie_pair(&response));
+
+    // Activity keeps a session alive only up to the cap.
+    assert!(sessions.update(&request(), &login).await.unwrap());
+    assert!(sessions.load::<Login>(&request()).await.unwrap().is_some());
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    assert!(sessions.load::<Login>(&request()).await.unwrap().is_none());
+    assert!(!sessions.update(&request(), &login).await.unwrap());
+}

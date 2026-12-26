@@ -63,11 +63,17 @@ ws::upgrade_with(&mut req, options, handler)
 | 옵션 | 기본값 | 의미 |
 |---|---|---|
 | `max_message_bytes` | 1 MiB | 더 큰 메시지를 받으면 연결을 끊음 |
-| `allow_origins` | 제한 없음 | 목록에 없는 출처는 `403` |
+| `allow_origins` | 같은 사이트만 | 목록에 있는 출처만 허용. 나머지는 `403` |
+| `allow_any_origin` | 꺼짐 | 모든 사이트의 페이지에서 연결 허용 |
 
 ### 주의할 점
 
-- **브라우저는 WebSocket에 CORS를 적용하지 않습니다.** 어떤 사이트든 연결할 수 있고 쿠키도 함께 전송됩니다. 쿠키로 인증한다면 `allow_origins`를 반드시 설정합니다.
+- **브라우저는 WebSocket에 CORS를 적용하지 않습니다.** 다른 사이트의 페이지도 연결을 시도할 수 있고 쿠키도 함께 전송됩니다. 그래서 기본값이 "같은 사이트만"입니다.
+  - 기본: `origin` 헤더가 요청의 `host`와 같아야 합니다. 다르면 `403`.
+  - 브라우저가 아닌 클라이언트(`origin` 없음)는 허용합니다.
+  - 프런트엔드가 다른 도메인이면 `allow_origins`에 적습니다.
+  - 프록시가 `host`를 바꾼다면 `allow_origins`에 실제 주소를 적습니다.
+  - `allow_any_origin`은 쿠키로 인증하지 않는 소켓에만 씁니다.
 - 연결이 열려 있는 동안 태스크 하나가 유지됩니다. 연결 수는 `Server::max_connections`로 제한합니다.
 - `middleware::timeout`과 `concurrency_limit`은 핸드셰이크까지만 적용됩니다.
 - 종료(`SIGTERM`) 시 열린 WebSocket은 기다리지 않습니다. 프로세스가 끝나면 끊깁니다.

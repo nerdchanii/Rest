@@ -82,6 +82,16 @@ async fn store_failure_is_a_500() {
 - 그 타입을 주입받는 모든 모듈에 적용됩니다.
 - 교체된 타입의 원래 생성자는 실행되지 않습니다.
 
+## 종료 훅까지 테스트
+
+`build()`로 만든 앱은 `on_shutdown` 훅을 실행하지 않습니다. 백그라운드 작업이나 연결을 정리하는지 확인하려면:
+
+```rust
+let (app, shutdown) = Application::create::<AppModule>().await?.build_with_shutdown()?;
+// ... app.handle(..) ...
+shutdown.run().await;   // on_shutdown 훅을 등록 역순으로 실행
+```
+
 ## 권장 테스트
 
 - **부팅 테스트 하나**: `Application::create::<AppModule>()`가 성공하는지. 의존성 순환과 생성자 실패를 잡습니다.

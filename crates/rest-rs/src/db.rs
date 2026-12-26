@@ -137,7 +137,13 @@ impl<DB: Database> Db<DB> {
     /// one: the outermost call decides the commit.
     ///
     /// Work moved to another task with `tokio::spawn` is outside the
-    /// transaction.
+    /// transaction. A connection from [`Db::conn`] must not leave `work`
+    /// (in a spawned task, or stored somewhere): if one is still held when
+    /// `work` finishes, nothing is committed and this returns an error.
+    ///
+    /// When an inner call joins this transaction and fails, the whole
+    /// transaction still commits if the outer code swallows that error:
+    /// pass the `Err` on to roll back.
     pub async fn transaction<T, E, F>(&self, work: F) -> std::result::Result<T, E>
     where
         F: Future<Output = std::result::Result<T, E>>,
@@ -155,7 +161,24 @@ impl<DB: Database> Db<DB> {
         });
         let outcome = CURRENT.scope(scope, work).await;
 
-        let transaction = slot.lock().await.take();
+        // Every connection handed out inside `work` is back by now, unless
+        // one was moved somewhere that outlives it. Waiting for that one
+        // could wait forever, so the transaction is given up instead: it
+        // rolls back when the stray connection is dropped.
+        let transaction = match slot.try_lock() {
+            Ok(mut slot) => slot.take(),
+            Err(_) => {
+                tracing::error!(
+                    "a connection from `Db::conn` outlived its transaction (moved to another task or stored?); rolling back"
+                );
+                return match outcome {
+                    Err(error) => Err(error),
+                    Ok(_) => Err(E::from(sqlx::Error::Protocol(
+                        "a connection outlived its transaction; nothing was committed".to_owned(),
+                    ))),
+                };
+            }
+        };
         match (transaction, outcome) {
             (Some(transaction), Ok(value)) => {
                 transaction.commit().await?;

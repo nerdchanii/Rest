@@ -29,3 +29,11 @@ Nothing has been published to crates.io yet; this is what 0.1.0 will contain.
 
 - `rest-rs-redis`: shared sessions, rate limiting across instances, locks
 - `rest-rs-cli`: `rest new`, `rest generate resource|module`
+
+### Safety defaults worth knowing
+
+- JSON bodies need a `content-type: application/json` header (`415` otherwise)
+- WebSockets accept browser pages from the same site only, unless `allow_origins` or `allow_any_origin` is set
+- Sessions end after `max_lifetime` (30 days) however often they are updated
+- A client that stops reading a response is disconnected after `write_timeout` (60s)
+- A transaction whose connection escaped its scope is not committed

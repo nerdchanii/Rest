@@ -28,15 +28,16 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream> {
     };
 
     // A method that returns `Result` fails when it returns `Err`; anything else never fails.
-    let returns_result = matches!(
-        &function.sig.output,
-        ReturnType::Type(_, ty) if matches!(&**ty, Type::Path(path)
-            if path.path.segments.last().is_some_and(|segment| segment.ident == "Result"))
-    );
-    let failed = if returns_result {
-        quote!(::core::result::Result::is_err)
-    } else {
-        quote!(::rest_rs::__private::never_failed)
+    // The type decides, not its name: `ApiResult<T>` is a `Result` too.
+    let failed = match &function.sig.output {
+        ReturnType::Type(_, ty) if !matches!(&**ty, Type::ImplTrait(_)) => quote! {
+            |__output: &#ty| -> bool {
+                #[allow(unused_imports)]
+                use ::rest_rs::__private::NotAResult as _;
+                ::rest_rs::__private::Outcome(__output).failed()
+            }
+        },
+        _ => quote!(::rest_rs::__private::never_failed),
     };
 
     // The first aspect listed is the outermost one.

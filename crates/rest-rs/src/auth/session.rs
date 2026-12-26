@@ -145,7 +145,21 @@ pub struct Sessions {
     store: Arc<dyn SessionStore>,
     cookie_name: &'static str,
     ttl: Duration,
+    max_lifetime: Duration,
     secure: bool,
+}
+
+/// What is stored for a session: when it started, and the application's data.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Stored<T> {
+    started: u64,
+    data: T,
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 impl Sessions {
@@ -155,6 +169,7 @@ impl Sessions {
             store,
             cookie_name: "session",
             ttl: Duration::from_secs(24 * 60 * 60),
+            max_lifetime: Duration::from_secs(30 * 24 * 60 * 60),
             secure: true,
         }
     }
@@ -170,9 +185,18 @@ impl Sessions {
         self
     }
 
-    /// How long a session lasts after it starts.
+    /// How long a session lasts after it starts, or after the last
+    /// [`Sessions::update`] (default 24 hours).
     pub fn ttl(mut self, ttl: Duration) -> Self {
         self.ttl = ttl;
+        self
+    }
+
+    /// The longest a session can live however often it is updated
+    /// (default 30 days). After that the user logs in again, so a stolen
+    /// session id cannot be kept alive forever.
+    pub fn max_lifetime(mut self, max_lifetime: Duration) -> Self {
+        self.max_lifetime = max_lifetime;
         self
     }
 
@@ -191,11 +215,16 @@ impl Sessions {
         getrandom::fill(&mut bytes)
             .map_err(|e| Error::internal(format!("no random source: {e}")))?;
         let id = BASE64.encode(bytes);
+        let stored = Stored {
+            started: now(),
+            data,
+        };
+        let ttl = self.ttl.min(self.max_lifetime);
         self.store
-            .save(&id, serde_json::to_string(data)?, self.ttl)
+            .save(&id, serde_json::to_string(&stored)?, ttl)
             .await?;
         Ok(Cookie::new(self.cookie_name, id)
-            .max_age(self.ttl)
+            .max_age(ttl)
             .secure(self.secure))
     }
 
@@ -204,25 +233,55 @@ impl Sessions {
         let Some(id) = req.cookie(self.cookie_name) else {
             return Ok(None);
         };
-        match self.store.load(&id).await? {
-            // Data that no longer fits `T` (saved by an older version of
-            // the application) is no session: the user logs in again.
-            Some(data) => Ok(serde_json::from_str(&data).ok()),
-            None => Ok(None),
+        let Some(raw) = self.store.load(&id).await? else {
+            return Ok(None);
+        };
+        // Data that no longer fits `T` (saved by an older version of the
+        // application) is no session: the user logs in again.
+        let Ok(stored) = serde_json::from_str::<Stored<T>>(&raw) else {
+            return Ok(None);
+        };
+        if self.remaining(stored.started).is_none() {
+            self.store.delete(&id).await?;
+            return Ok(None);
         }
+        Ok(Some(stored.data))
     }
 
-    /// Replace the data of the request's session, keeping its id. Returns
+    /// How much of the maximum lifetime a session started at `started` has left.
+    fn remaining(&self, started: u64) -> Option<Duration> {
+        let age = Duration::from_secs(now().saturating_sub(started));
+        self.max_lifetime
+            .checked_sub(age)
+            .filter(|left| !left.is_zero())
+    }
+
+    /// Replace the data of the request's session, keeping its id and
+    /// giving it a fresh `ttl` (never past its maximum lifetime). Returns
     /// `false` if there is no valid session to update.
+    ///
+    /// The browser's cookie keeps its original expiry: set the cookie from
+    /// [`Sessions::start`] again if the session should outlive it.
     pub async fn update<T: Serialize>(&self, req: &Request, data: &T) -> Result<bool> {
         let Some(id) = req.cookie(self.cookie_name) else {
             return Ok(false);
         };
-        if self.store.load(&id).await?.is_none() {
+        let Some(raw) = self.store.load(&id).await? else {
             return Ok(false);
-        }
+        };
+        let started = serde_json::from_str::<Stored<serde_json::Value>>(&raw)
+            .ok()
+            .map(|stored| stored.started);
+        let Some(left) = started.and_then(|started| self.remaining(started)) else {
+            self.store.delete(&id).await?;
+            return Ok(false);
+        };
+        let stored = Stored {
+            started: started.unwrap_or_default(),
+            data,
+        };
         self.store
-            .save(&id, serde_json::to_string(data)?, self.ttl)
+            .save(&id, serde_json::to_string(&stored)?, self.ttl.min(left))
             .await?;
         Ok(true)
     }

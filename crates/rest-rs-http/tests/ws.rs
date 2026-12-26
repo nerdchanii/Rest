@@ -38,9 +38,22 @@ async fn guarded(mut req: Request) -> Result<Response> {
     })
 }
 
+async fn open(mut req: Request) -> Result<Response> {
+    ws::upgrade_with(
+        &mut req,
+        Options::new().allow_any_origin(),
+        |mut socket| async move {
+            while let Some(Ok(message)) = socket.recv().await {
+                let _ = socket.send(message).await;
+            }
+        },
+    )
+}
+
 async fn start() -> SocketAddr {
     let app = Router::new()
         .get("/echo", echo)
+        .get("/open", open)
         .get("/guarded", guarded)
         .build()
         .unwrap();
@@ -153,4 +166,59 @@ async fn ordinary_requests_to_a_websocket_route_are_refused() {
         )
         .await;
     assert_eq!(res.status, StatusCode::UPGRADE_REQUIRED);
+}
+
+/// The handshake status for `path` with the given `origin` header: 101 when
+/// the socket opens.
+async fn handshake(addr: SocketAddr, path: &str, origin: Option<String>) -> u16 {
+    let mut request = format!("ws://{addr}{path}").into_client_request().unwrap();
+    if let Some(origin) = origin {
+        request
+            .headers_mut()
+            .insert("origin", origin.parse().unwrap());
+    }
+    match tokio_tungstenite::connect_async(request).await {
+        Ok((_, response)) => response.status().as_u16(),
+        Err(tokio_tungstenite::tungstenite::Error::Http(response)) => response.status().as_u16(),
+        Err(other) => panic!("unexpected error: {other}"),
+    }
+}
+
+#[tokio::test]
+async fn by_default_only_pages_of_the_same_site_may_connect() {
+    let addr = start().await;
+    // Another site's page, riding on the user's cookies: refused.
+    assert_eq!(
+        handshake(addr, "/echo", Some("https://evil.example".into())).await,
+        403
+    );
+    // The site's own pages, and clients that are not browsers: accepted.
+    assert_eq!(
+        handshake(addr, "/echo", Some(format!("http://{addr}"))).await,
+        101
+    );
+    assert_eq!(handshake(addr, "/echo", None).await, 101);
+    // Opting out is explicit.
+    assert_eq!(
+        handshake(addr, "/open", Some("https://evil.example".into())).await,
+        101
+    );
+}
+
+#[tokio::test]
+async fn a_malformed_handshake_key_is_refused() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let addr = start().await;
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    stream
+        .write_all(
+            b"GET /echo HTTP/1.1\r\nhost: x\r\nconnection: upgrade\r\nupgrade: websocket\r\n\
+              sec-websocket-version: 13\r\nsec-websocket-key: not-a-key\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let mut buffer = [0u8; 256];
+    let read = stream.read(&mut buffer).await.unwrap();
+    let response = String::from_utf8_lossy(&buffer[..read]).into_owned();
+    assert!(response.starts_with("HTTP/1.1 400"), "{response}");
 }

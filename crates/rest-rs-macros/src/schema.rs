@@ -259,6 +259,13 @@ fn serde_options(attrs: &[Attribute]) -> Result<SerdeOptions> {
                 ));
             } else if meta.path.is_ident("skip") || meta.path.is_ident("skip_serializing") {
                 options.skip = true;
+            } else if meta.path.is_ident("skip_deserializing") {
+                // Present in responses only: never required of a client.
+                options.has_default = true;
+            } else if meta.path.is_ident("skip_serializing_if") {
+                // May be left out of a response.
+                options.has_default = true;
+                meta.value()?.parse::<LitStr>()?;
             } else if meta.path.is_ident("default") {
                 options.has_default = true;
                 // `default = "path"` carries a value we do not need.

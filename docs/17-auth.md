@@ -183,12 +183,14 @@ pub struct AuthModule;
 |---|---|
 | `sessions.start(&data).await?` | 새 세션을 만들고 설정할 쿠키를 반환 |
 | `sessions.load::<T>(&req).await?` | 세션 데이터. 없거나 만료면 `None` |
-| `sessions.update(&req, &data).await?` | 데이터 교체 (ID 유지) |
+| `sessions.update(&req, &data).await?` | 데이터 교체 (ID 유지, 유효 시간 갱신) |
 | `sessions.end(&req).await?` | 세션 삭제 후 쿠키 제거용 쿠키를 반환 |
 
 - 쿠키에는 256비트 무작위 ID만 들어갑니다. 데이터는 서버에 있습니다.
 - 쿠키는 `HttpOnly`, `Secure`, `SameSite=Lax`입니다. 로컬 HTTP 개발에서는 `Sessions::new(store).secure(false)`로 만든 provider를 씁니다.
-- 기본 유효 시간은 24시간, 쿠키 이름은 `session`입니다.
+- 기본 유효 시간(`ttl`)은 24시간, 쿠키 이름은 `session`입니다.
+- **최대 수명(`max_lifetime`)은 기본 30일입니다.** `update`로 계속 갱신해도 시작 후 이 시간이 지나면 끝납니다. 훔친 세션을 영원히 유지할 수 없게 합니다.
+- 설정: `Sessions::new(store).ttl(..).max_lifetime(..)`
 - **로그인할 때마다 `start`를 호출합니다.** 새 ID가 발급되어 세션 고정 공격을 막습니다.
 - 로그아웃하면 서버에서 즉시 지워집니다. 훔친 쿠키도 더는 쓸 수 없습니다.
 

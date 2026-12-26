@@ -118,3 +118,35 @@ async fn raw_get(addr: std::net::SocketAddr, path: &str) -> String {
     let _ = stream.read_to_string(&mut response).await;
     response
 }
+
+/// Tests that build an app without a server can still run the shutdown hooks.
+#[tokio::test]
+async fn an_app_built_for_tests_can_run_its_shutdown_hooks() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static STOPPED: AtomicBool = AtomicBool::new(false);
+
+    #[injectable]
+    pub struct Background;
+
+    impl Lifecycle for Background {
+        async fn on_shutdown(&self) {
+            STOPPED.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[module(providers(Background), lifecycle(Background))]
+    pub struct TestModule;
+
+    let (app, shutdown) = Application::create::<TestModule>()
+        .await
+        .unwrap()
+        .build_with_shutdown()
+        .unwrap();
+    assert_eq!(
+        app.handle(Request::get("/nothing")).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert!(!STOPPED.load(Ordering::SeqCst));
+    shutdown.run().await;
+    assert!(STOPPED.load(Ordering::SeqCst));
+}

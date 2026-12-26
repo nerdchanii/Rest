@@ -73,7 +73,12 @@ pub async fn request_id(mut req: Request, next: Next) -> Response {
     }
 }
 
-/// Answer `503 Service Unavailable` when a request takes longer than `limit`.
+/// Answer `503 Service Unavailable` when a request takes longer than `limit`
+/// to produce its response.
+///
+/// The clock stops when the handler returns: the body of a streamed
+/// response (a download, an event stream) may take as long as it needs. A
+/// client that stops reading is cut off by `Server::write_timeout`.
 pub fn timeout(
     limit: Duration,
 ) -> impl Fn(Request, Next) -> BoxFuture<'static, Response> + Send + Sync + 'static {
@@ -119,7 +124,12 @@ impl Cors {
     }
 
     /// Allow one origin, e.g. `"https://app.example.com"`. Call again to add more.
+    ///
+    /// `"*"` means every origin, the same as [`Cors::allow_any_origin`].
     pub fn allow_origin(mut self, origin: &str) -> Self {
+        if origin.trim() == "*" {
+            return self.allow_any_origin();
+        }
         self.origins.push(origin.trim_end_matches('/').to_owned());
         self
     }

@@ -53,6 +53,7 @@ async fn main() -> Result<()> {
 | `Response::new(status)` | 본문 없는 응답 |
 | `Response::stream(stream)` | 청크 단위로 보내는 응답 ([스트리밍과 SSE](11-streaming.md)) |
 | `.with_status(..)`, `.with_header(..)`, `.with_body(..)` | 일부 교체 |
+| `.try_with_header("이름", "값")?` | 실행 중에 만든 문자열로 헤더 설정. 잘못된 값은 에러 |
 
 - `status`, `headers`, `body`는 공개 필드입니다.
 
@@ -63,7 +64,7 @@ async fn main() -> Result<()> {
 | `.get/.post/.put/.patch/.delete(path, handler)` | 라우트 등록 |
 | `.route(Method, path, handler)` | 임의 메서드 |
 | `.middleware(f)` | 전역 미들웨어 (추가한 순서대로 실행) |
-| `.nest(prefix, router)` | 하위 라우터. 그 미들웨어는 그 라우트에만 적용 |
+| `.nest(prefix, router)` | 하위 라우터. 그 미들웨어는 그 라우트에만 적용. 하위 라우터의 `fallback`·`body_limit`은 쓸 수 없음(`build`에서 에러) |
 | `.body_limit(bytes)` | 본문 크기 한도 (기본 2 MiB) |
 | `.build()` | 검증 후 `App` 생성. 라우트 충돌은 여기서 에러 |
 

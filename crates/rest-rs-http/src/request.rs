@@ -21,6 +21,8 @@ enum Body {
     Empty,
     Bytes(Bytes),
     Incoming(Incoming),
+    /// Reading failed with this status; asking again fails the same way.
+    Failed(StatusCode),
     /// A body handed back by a tower layer.
     #[cfg(feature = "tower")]
     Boxed(http_body_util::combinators::BoxBody<Bytes, crate::tower::BodyError>),
@@ -309,9 +311,14 @@ impl Request {
     pub async fn bytes(&mut self) -> Result<Bytes> {
         match std::mem::replace(&mut self.body, Body::Empty) {
             Body::Empty => Ok(Bytes::new()),
+            Body::Failed(status) => {
+                self.body = Body::Failed(status);
+                Err(Error::new(status, "the request body could not be read"))
+            }
             Body::Bytes(bytes) => {
                 // Requests built in tests obey the limit like real ones.
                 if bytes.len() > self.body_limit {
+                    self.body = Body::Failed(StatusCode::PAYLOAD_TOO_LARGE);
                     return Err(too_large());
                 }
                 self.body = Body::Bytes(bytes.clone());
@@ -323,16 +330,25 @@ impl Request {
                     .header("content-length")
                     .and_then(|v| v.parse::<u64>().ok());
                 if declared.is_some_and(|length| length > self.body_limit as u64) {
+                    self.body = Body::Failed(StatusCode::PAYLOAD_TOO_LARGE);
                     return Err(too_large());
                 }
-                let bytes = match body {
+                let read = match body {
                     Body::Incoming(incoming) => {
                         let timed = IdleTimeout::new(incoming, self.body_read_timeout);
-                        collect_limited(timed, self.body_limit).await?
+                        collect_limited(timed, self.body_limit).await
                     }
                     #[cfg(feature = "tower")]
-                    Body::Boxed(boxed) => collect_limited(boxed, self.body_limit).await?,
-                    Body::Empty | Body::Bytes(_) => unreachable!("handled above"),
+                    Body::Boxed(boxed) => collect_limited(boxed, self.body_limit).await,
+                    Body::Empty | Body::Bytes(_) | Body::Failed(_) => unreachable!("handled above"),
+                };
+                let bytes = match read {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        // The data is gone: a second read must not look like an empty body.
+                        self.body = Body::Failed(error.status());
+                        return Err(error);
+                    }
                 };
                 self.body = Body::Bytes(bytes.clone());
                 Ok(bytes)
@@ -354,6 +370,9 @@ impl Request {
         let stream: BoxStream<'static, Result<Bytes>> =
             match std::mem::replace(&mut self.body, Body::Empty) {
                 Body::Empty => Box::pin(futures_util::stream::empty()),
+                Body::Failed(status) => Box::pin(futures_util::stream::once(async move {
+                    Err(Error::new(status, "the request body could not be read"))
+                })),
                 Body::Bytes(bytes) if bytes.len() as u64 > max_bytes => {
                     Box::pin(futures_util::stream::once(async move { Err(too_large()) }))
                 }
@@ -473,7 +492,7 @@ impl Request {
     #[cfg(feature = "tower")]
     pub(crate) fn into_parts(self) -> (http::request::Parts, crate::tower::Body, Carried) {
         let body = match self.body {
-            Body::Empty => crate::tower::Body::new(http_body_util::Empty::new()),
+            Body::Empty | Body::Failed(_) => crate::tower::Body::new(http_body_util::Empty::new()),
             Body::Bytes(bytes) => crate::tower::Body::new(http_body_util::Full::new(bytes)),
             Body::Incoming(incoming) => crate::tower::Body::new(incoming),
             Body::Boxed(body) => crate::tower::Body::new(body),

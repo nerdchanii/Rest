@@ -66,6 +66,7 @@ async fn login(&self, #[body] dto: LoginDto) -> Result<Json<Token>> {
 - 클로저가 panic하면 `500` 에러가 됩니다.
 - 기준: `.await` 없이 약 1ms 넘게 걸리면 `blocking`으로 보냅니다.
 - 한 번 시작한 `blocking` 작업은 취소되지 않습니다. 요청이 타임아웃돼도 끝까지 실행됩니다.
+- 작업이 `Result`를 반환하면 `try_blocking`을 씁니다. `?` 한 번으로 끝납니다.
 
 ## 규칙 2: 락을 잡은 채 `.await`하지 않는다
 
@@ -101,7 +102,8 @@ Application::create::<AppModule>()
 |---|---|---|
 | `middleware::concurrency_limit(n)` | 즉시 `503` + `retry-after: 1` | 제한 없음 |
 | `Server::max_connections(n)` | 새 연결이 OS 대기열에서 기다림 | 제한 없음 |
-| `middleware::timeout(d)` | `503` | 제한 없음 |
+| `middleware::timeout(d)` | 응답을 만들 때까지의 시간. 넘으면 `503`. 스트리밍 본문은 포함하지 않음 | 제한 없음 |
+| `Server::write_timeout(d)` | 클라이언트가 응답을 받지 않으면 연결 종료 | 60초 |
 | `middleware::rate_limit(..)` | 클라이언트별 `429` | 제한 없음 |
 | `Router::body_limit(bytes)` | `413` | 2 MiB |
 | `Server::body_read_timeout(d)` | 본문 전송이 멈추면 `408` | 30초 |

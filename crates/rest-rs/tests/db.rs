@@ -162,6 +162,7 @@ impl BankController {
 pub struct BankModule;
 
 struct Fixture {
+    db: Arc<Db<Sqlite>>,
     app: rest_rs::App,
     bank: Arc<Bank>,
     accounts: Arc<Accounts>,
@@ -182,7 +183,7 @@ async fn fixture(name: &str) -> Fixture {
     // Keep the file alive for the test by leaking the settings on purpose.
     std::mem::forget(settings);
     let app = Application::builder::<BankModule>()
-        .override_with(db)
+        .override_with(db.clone())
         .override_with(accounts.clone())
         .override_with(bank.clone())
         .create()
@@ -191,6 +192,7 @@ async fn fixture(name: &str) -> Fixture {
         .build()
         .unwrap();
     Fixture {
+        db,
         app,
         bank,
         accounts,
@@ -270,4 +272,34 @@ async fn concurrent_requests_each_get_their_own_transaction() {
         f.app.handle(Request::get("/bank/health")).await.status,
         rest_rs::StatusCode::OK
     );
+}
+
+#[tokio::test]
+async fn a_connection_that_escapes_its_transaction_fails_instead_of_hanging() {
+    let f = fixture("escape").await;
+    let db = f.db.clone();
+    let (keep, kept) = tokio::sync::oneshot::channel();
+
+    // The connection is moved out of the transaction's scope. Committing
+    // would have to wait for it forever; instead nothing is committed.
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        f.db.transaction(async {
+            let mut conn = db.conn().await?;
+            sqlx::query("UPDATE accounts SET balance = 0 WHERE id = 1")
+                .execute(&mut *conn)
+                .await?;
+            let _ = keep.send(conn);
+            Ok::<_, Error>(())
+        }),
+    )
+    .await
+    .expect("the transaction must not wait forever");
+    assert!(
+        outcome.is_err(),
+        "nothing was committed, so it cannot be Ok"
+    );
+
+    drop(kept);
+    assert_eq!(balances(&f).await, (100, 0), "the update was rolled back");
 }

@@ -347,3 +347,55 @@ async fn a_stalled_request_body_is_answered_with_408() {
     let response = String::from_utf8_lossy(&response[..read]).into_owned();
     assert!(response.starts_with("HTTP/1.1 408"), "{response}");
 }
+
+#[tokio::test]
+async fn a_client_that_stops_reading_is_disconnected() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    // An endless download; `dropped` flips when the server gives up on it.
+    struct Flag(Arc<AtomicBool>);
+    impl Drop for Flag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    let dropped = Arc::new(AtomicBool::new(false));
+    let flag = dropped.clone();
+    let app = rest_rs_http::Router::new()
+        .get("/endless", move |_req: Request| {
+            let flag = Flag(flag.clone());
+            async move {
+                let chunk = rest_rs_http::Bytes::from(vec![b'x'; 64 * 1024]);
+                rest_rs_http::Response::stream(futures_util::stream::unfold(flag, move |flag| {
+                    let chunk = chunk.clone();
+                    async move { Some((Ok::<_, rest_rs_http::Error>(chunk), flag)) }
+                }))
+            }
+        })
+        .build()
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(
+        Server::new(app)
+            .write_timeout(Duration::from_millis(200))
+            .serve(listener, std::future::pending()),
+    );
+
+    // Ask, then never read: the socket buffers fill and writes stall.
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream
+        .write_all(b"GET /endless HTTP/1.1\r\nhost: x\r\n\r\n")
+        .await
+        .unwrap();
+    let gave_up = async {
+        while !dropped.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), gave_up)
+        .await
+        .expect("the server must stop producing for a client that does not read");
+    drop(stream);
+}

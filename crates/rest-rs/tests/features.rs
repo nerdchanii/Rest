@@ -1219,6 +1219,7 @@ mod api_docs {
 mod regressions {
     use super::*;
     use serde::Deserialize;
+    use std::time::Duration;
 
     #[derive(Debug, Deserialize, Validate)]
     struct Ratio {
@@ -1279,5 +1280,106 @@ mod regressions {
         assert!(flaky.countdown(2).await.is_err());
         assert_eq!(flaky.attempts.load(std::sync::atomic::Ordering::SeqCst), 3);
         assert_eq!(flaky.countdown(1).await.unwrap(), 0);
+    }
+
+    // ---- `Result` under another name
+
+    type ApiResult<T> = std::result::Result<T, Error>;
+
+    struct Tally(Arc<std::sync::atomic::AtomicU32>);
+
+    impl Aspect for Tally {
+        async fn around<T, F>(&self, point: JoinPoint<T>, call: F) -> T
+        where
+            F: std::future::Future<Output = T> + Send,
+            T: Send,
+        {
+            let output = call.await;
+            if point.failed(&output) {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            output
+        }
+    }
+
+    struct Aliased {
+        failures: Arc<std::sync::atomic::AtomicU32>,
+        attempts: std::sync::atomic::AtomicU32,
+    }
+
+    impl Aliased {
+        #[around(Tally(self.failures.clone()))]
+        async fn fails(&self) -> ApiResult<u32> {
+            Err(Error::conflict("no"))
+        }
+
+        #[around(Tally(self.failures.clone()))]
+        async fn plain(&self) -> u32 {
+            1
+        }
+
+        #[retry(times = 3)]
+        async fn flaky(&self) -> ApiResult<u32> {
+            match self
+                .attempts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            {
+                0 | 1 => Err(Error::unavailable("try again")),
+                attempt => Ok(attempt),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn aspects_and_retry_see_through_result_aliases() {
+        let failures = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let service = Aliased {
+            failures: failures.clone(),
+            attempts: Default::default(),
+        };
+        assert!(service.fails().await.is_err());
+        assert_eq!(service.plain().await, 1);
+        assert_eq!(
+            failures.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "an `Err` behind an alias is a failure; a plain value is not"
+        );
+        assert_eq!(service.flaky().await.unwrap(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn scheduler_shutdown_does_not_wait_forever_for_a_stuck_job() {
+        use rest_rs::schedule::Scheduler;
+        let scheduler = Scheduler::new();
+        scheduler.every("stuck", Duration::from_secs(1), || async {
+            std::future::pending::<()>().await;
+            Ok::<_, String>(())
+        });
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::time::timeout(
+            Duration::from_secs(60),
+            scheduler.shutdown_within(Duration::from_secs(5)),
+        )
+        .await
+        .expect("shutdown must give up on a job that never finishes");
+    }
+
+    #[test]
+    fn schema_fields_that_may_be_absent_are_not_required() {
+        #[derive(serde::Serialize, serde::Deserialize, Schema)]
+        struct Profile {
+            name: String,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            nickname: Option<String>,
+            #[serde(default, skip_deserializing)]
+            created_by: String,
+        }
+        let mut components = rest_rs::openapi::Components::default();
+        let _ = Profile::schema(&mut components);
+        let document = format!("{components:?}");
+        assert!(
+            document.contains("\"required\": Array [String(\"name\")]"),
+            "{document}"
+        );
     }
 }

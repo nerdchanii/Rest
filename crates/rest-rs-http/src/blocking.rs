@@ -28,3 +28,21 @@ where
         .await
         .map_err(|e| Error::internal(format!("blocking task failed: {e}")))
 }
+
+/// [`blocking`] for work that can itself fail: one `?` instead of two.
+///
+/// ```
+/// use rest_rs_http::{try_blocking, Request, Result};
+///
+/// async fn report(_req: Request) -> Result<String> {
+///     Ok(try_blocking(|| std::fs::read_to_string("report.txt")).await?)
+/// }
+/// ```
+pub async fn try_blocking<T, E, F>(work: F) -> Result<T>
+where
+    F: FnOnce() -> std::result::Result<T, E> + Send + 'static,
+    T: Send + 'static,
+    E: Into<Error> + Send + 'static,
+{
+    blocking(work).await?.map_err(Into::into)
+}

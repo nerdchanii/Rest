@@ -93,6 +93,8 @@ pub struct Router {
     middleware: Vec<BoxMiddleware>,
     body_limit: usize,
     fallback: Option<BoxHandler>,
+    /// Mistakes noticed while building up the router, reported by `build`.
+    problems: Vec<String>,
 }
 
 impl Default for Router {
@@ -124,6 +126,7 @@ impl Router {
             middleware: Vec::new(),
             body_limit: DEFAULT_BODY_LIMIT,
             fallback: None,
+            problems: Vec::new(),
         }
     }
 
@@ -174,7 +177,21 @@ impl Router {
     }
 
     /// Mount another router under `prefix`. Its middleware apply only to its routes.
+    ///
+    /// A fallback or body limit set on the nested router would be lost:
+    /// `build` reports that as an error. Set them on the outer router.
     pub fn nest(mut self, prefix: &str, child: Router) -> Self {
+        if child.fallback.is_some() {
+            self.problems.push(format!(
+                "the router nested under `{prefix}` has a fallback, which nesting cannot keep; set the fallback on the outer router"
+            ));
+        }
+        if child.body_limit != DEFAULT_BODY_LIMIT {
+            self.problems.push(format!(
+                "the router nested under `{prefix}` sets a body limit, which nesting cannot keep; set `body_limit` on the outer router"
+            ));
+        }
+        self.problems.extend(child.problems);
         for route in child.routes {
             self.routes.push(Route {
                 method: route.method,
@@ -214,6 +231,9 @@ impl Router {
     /// Conflicting or malformed routes are reported here, at startup,
     /// instead of misbehaving at request time.
     pub fn build(self) -> Result<App> {
+        if let Some(problem) = self.problems.first() {
+            return Err(Error::internal(format!("invalid router: {problem}")));
+        }
         let mut methods: Vec<(Method, matchit::Router<Matched>)> = Vec::new();
         // Routes ending in `/{*rest}`, to also answer the bare prefix.
         let mut catch_alls = Vec::new();

@@ -54,9 +54,102 @@ pub struct Server {
     header_read_timeout: Duration,
     shutdown_grace: Duration,
     body_read_timeout: Duration,
+    write_timeout: Duration,
     max_connections: Option<usize>,
     #[cfg(feature = "tls")]
     tls: Option<crate::tls::TlsConfig>,
+}
+
+/// Closes a connection whose peer stops accepting data: a write that
+/// makes no progress for `timeout` fails.
+struct WriteTimeout<IO> {
+    io: IO,
+    timeout: Duration,
+    stalled: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl<IO> WriteTimeout<IO> {
+    fn new(io: IO, timeout: Duration) -> Self {
+        Self {
+            io,
+            timeout,
+            stalled: None,
+        }
+    }
+
+    /// Track one write attempt: pending starts (or continues) the clock,
+    /// progress stops it.
+    fn watch<T>(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+        attempt: std::task::Poll<std::io::Result<T>>,
+    ) -> std::task::Poll<std::io::Result<T>> {
+        use std::task::Poll;
+        if attempt.is_ready() {
+            self.stalled = None;
+            return attempt;
+        }
+        let timeout = self.timeout;
+        let stalled = self
+            .stalled
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(timeout)));
+        match stalled.as_mut().poll(cx) {
+            Poll::Ready(()) => Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the client stopped reading",
+            ))),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+impl<IO: AsyncRead + Unpin> AsyncRead for WriteTimeout<IO> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+
+impl<IO: AsyncWrite + Unpin> AsyncWrite for WriteTimeout<IO> {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let attempt = std::pin::Pin::new(&mut self.io).poll_write(cx, buf);
+        self.watch(cx, attempt)
+    }
+
+    fn poll_write_vectored(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let attempt = std::pin::Pin::new(&mut self.io).poll_write_vectored(cx, bufs);
+        self.watch(cx, attempt)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.io.is_write_vectored()
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let attempt = std::pin::Pin::new(&mut self.io).poll_flush(cx);
+        self.watch(cx, attempt)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.io).poll_shutdown(cx)
+    }
 }
 
 /// What a request knows about its connection: handed to code that takes the
@@ -81,6 +174,7 @@ impl Server {
             header_read_timeout: Duration::from_secs(10),
             shutdown_grace: Duration::from_secs(30),
             body_read_timeout: Duration::from_secs(30),
+            write_timeout: Duration::from_secs(60),
             max_connections: None,
             #[cfg(feature = "tls")]
             tls: None,
@@ -100,6 +194,15 @@ impl Server {
     /// steady uploads are fine; a stalled one is answered with `408`.
     pub fn body_read_timeout(mut self, timeout: Duration) -> Self {
         self.body_read_timeout = timeout;
+        self
+    }
+
+    /// How long a client may go without accepting any response data
+    /// (default 60s) before the connection is closed. This bounds
+    /// downloads and streams to clients that stop reading; a stream with
+    /// nothing to send is not affected.
+    pub fn write_timeout(mut self, timeout: Duration) -> Self {
+        self.write_timeout = timeout;
         self
     }
 
@@ -195,6 +298,7 @@ impl Server {
             let context = ConnectionContext {
                 remote_addr,
                 body_read_timeout: self.body_read_timeout,
+                write_timeout: self.write_timeout,
                 guard: ConnectionGuard {
                     slot,
                     shutdown: shutdown_watch.clone(),
@@ -243,6 +347,7 @@ impl Server {
 struct ConnectionContext {
     remote_addr: SocketAddr,
     body_read_timeout: Duration,
+    write_timeout: Duration,
     guard: ConnectionGuard,
 }
 
@@ -259,8 +364,10 @@ async fn serve_connection<IO>(
     let ConnectionContext {
         remote_addr,
         body_read_timeout,
+        write_timeout,
         guard,
     } = context;
+    let stream = WriteTimeout::new(stream, write_timeout);
     let service = service_fn(move |mut req: hyper::Request<Incoming>| {
         let app = app.clone();
         req.extensions_mut().insert(guard.clone());

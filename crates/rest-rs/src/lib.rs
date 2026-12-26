@@ -66,7 +66,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-pub use application::{Application, ApplicationBuilder};
+pub use application::{Application, ApplicationBuilder, Shutdown};
 pub use aspect::{Aspect, JoinPoint, Traced};
 /// Lets a trait have `async fn` and still be used as `Arc<dyn Trait>`.
 /// Put it on the trait and on each `impl` of it.
@@ -78,6 +78,7 @@ pub use rest_rs_http as http;
 pub use rest_rs_http::tls;
 #[cfg(feature = "tower")]
 pub use rest_rs_http::tower;
+pub use rest_rs_http::try_blocking;
 #[cfg(feature = "ws")]
 pub use rest_rs_http::ws;
 pub use rest_rs_http::{
@@ -339,6 +340,26 @@ pub mod __private {
     use super::*;
 
     pub use crate::aspect::never_failed;
+
+    /// Tells whether a method's output is a failure, whatever name its
+    /// `Result` type goes by.
+    pub struct Outcome<'a, T>(pub &'a T);
+
+    /// Chosen for `Result`s (aliases included): inherent methods win.
+    impl<T, E> Outcome<'_, ::core::result::Result<T, E>> {
+        pub fn failed(&self) -> bool {
+            self.0.is_err()
+        }
+    }
+
+    /// The fallback: any other output is not a failure.
+    pub trait NotAResult {
+        fn failed(&self) -> bool {
+            false
+        }
+    }
+
+    impl<T> NotAResult for Outcome<'_, T> {}
 
     /// Always retry. The default `when` of `#[retry]`.
     pub fn retry_always<E>(_error: &E) -> bool {

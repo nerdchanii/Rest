@@ -135,6 +135,25 @@ impl Response {
         self
     }
 
+    /// Set a header from text that is only known at run time. A name or
+    /// value that is not valid in HTTP (a line break, say) is an error, a
+    /// `500`, rather than a panic:
+    ///
+    /// ```
+    /// # use rest_rs_http::{Response, Result};
+    /// fn download(file_name: &str) -> Result<Response> {
+    ///     Response::text("...").try_with_header("content-disposition", &format!("attachment; filename=\"{file_name}\""))
+    /// }
+    /// ```
+    pub fn try_with_header(mut self, name: &str, value: &str) -> crate::Result<Self> {
+        let name = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| crate::Error::internal(format!("invalid header name `{name}`")))?;
+        let value = HeaderValue::from_str(value)
+            .map_err(|_| crate::Error::internal(format!("invalid value for header `{name}`")))?;
+        self.headers.insert(name, value);
+        Ok(self)
+    }
+
     /// Replace the body. A streamed body is dropped.
     pub fn with_body(mut self, body: impl Into<Bytes>) -> Self {
         self.body = body.into();

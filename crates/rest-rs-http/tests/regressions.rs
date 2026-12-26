@@ -253,3 +253,95 @@ async fn rate_limiting_stays_fast_with_many_live_clients() {
         started.elapsed()
     );
 }
+
+#[tokio::test]
+async fn a_body_that_failed_to_read_does_not_turn_into_an_empty_one() {
+    // The first read is refused as too large; a second read (say, by an
+    // error-handling middleware) must not see an empty, valid-looking body.
+    async fn twice(mut req: Request) -> String {
+        let first = req.bytes().await.map(|bytes| bytes.len());
+        let second = req.bytes().await.map(|bytes| bytes.len());
+        format!(
+            "{:?} {:?}",
+            first.map_err(|e| e.status().as_u16()),
+            second.map_err(|e| e.status().as_u16())
+        )
+    }
+    let app = Router::new()
+        .post("/twice", twice)
+        .body_limit(4)
+        .build()
+        .unwrap();
+    let res = app
+        .handle(Request::post("/twice").with_body("far too long"))
+        .await;
+    assert_eq!(res.body_text(), "Err(413) Err(413)");
+}
+
+#[test]
+fn nesting_reports_settings_it_cannot_keep() {
+    let with_fallback = Router::new().fallback(|_req: Request| async { "inner 404" });
+    let error = Router::new()
+        .nest("/api", with_fallback)
+        .build()
+        .err()
+        .expect("a nested fallback would silently never run");
+    assert!(error.to_string().contains("/api"), "{error}");
+    assert!(error.to_string().contains("fallback"), "{error}");
+
+    let with_limit = Router::new().body_limit(10);
+    let error = Router::new()
+        .nest("/upload", with_limit)
+        .build()
+        .err()
+        .expect("a nested body limit would silently not apply");
+    assert!(error.to_string().contains("body limit"), "{error}");
+
+    // Plain nesting still works.
+    assert!(Router::new()
+        .nest(
+            "/ok",
+            Router::new().get("/", |_req: Request| async { "ok" })
+        )
+        .build()
+        .is_ok());
+}
+
+#[test]
+fn response_headers_from_text_are_checked_not_panicked_on() {
+    use rest_rs_http::Response;
+    let response = Response::text("x")
+        .try_with_header("X-Report-Name", "summer.csv")
+        .unwrap();
+    assert_eq!(response.headers["x-report-name"], "summer.csv");
+    let error = Response::text("x")
+        .try_with_header("x-name", "evil\r\nset-cookie: a=b")
+        .expect_err("a line break cannot go into a header");
+    assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(Response::text("x")
+        .try_with_header("bad name", "v")
+        .is_err());
+}
+
+#[tokio::test]
+async fn try_blocking_flattens_the_two_results() {
+    use rest_rs_http::{try_blocking, Error};
+    let ok: Result<u32> = try_blocking(|| Ok::<_, Error>(7)).await;
+    assert_eq!(ok.unwrap(), 7);
+    let failed: Result<u32> = try_blocking(|| Err(Error::not_found("no such report"))).await;
+    assert_eq!(failed.unwrap_err().status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_star_origin_means_any_origin() {
+    use rest_rs_http::middleware::{cors, Cors};
+    let app = Router::new()
+        .get("/", |_req: Request| async { "ok" })
+        .middleware(cors(Cors::new().allow_origin("*")))
+        .build()
+        .unwrap();
+    let res = app
+        .handle(Request::get("/").with_header("origin", "https://anywhere.example"))
+        .await;
+    assert_eq!(res.headers["access-control-allow-origin"], "*");
+}
