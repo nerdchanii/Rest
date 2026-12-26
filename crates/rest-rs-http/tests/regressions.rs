@@ -345,3 +345,74 @@ async fn a_star_origin_means_any_origin() {
         .await;
     assert_eq!(res.headers["access-control-allow-origin"], "*");
 }
+
+#[tokio::test]
+async fn head_requests_keep_their_method() {
+    async fn method(req: Request) -> String {
+        format!("handler saw {}", req.method)
+    }
+    let app = Router::new()
+        .get("/page", method)
+        .fallback(|req: Request| async move { format!("fallback saw {}", req.method) })
+        .build()
+        .unwrap();
+
+    // Answered by the GET route, without a body, with GET's length...
+    let res = app
+        .handle(Request::new(rest_rs_http::Method::HEAD, "/page"))
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert!(res.body_text().is_empty());
+    // ...computed from what the handler wrote when it saw HEAD.
+    assert_eq!(
+        res.headers["content-length"],
+        "handler saw HEAD".len().to_string()
+    );
+
+    let res = app
+        .handle(Request::new(rest_rs_http::Method::HEAD, "/nope"))
+        .await;
+    assert!(res.body_text().is_empty());
+    assert_eq!(
+        res.headers["content-length"],
+        "fallback saw HEAD".len().to_string()
+    );
+}
+
+#[test]
+fn custom_metrics_render_valid_text_whatever_the_calls() {
+    let metrics = rest_rs_http::metrics::Metrics::new();
+    let orders = metrics.counter("orders_total", "Orders.");
+
+    // Label order does not make a second series, and labels add up.
+    orders.with(&[("plan", "pro"), ("region", "eu")]).inc();
+    orders.with(&[("region", "eu"), ("plan", "pro")]).inc();
+    orders
+        .with(&[("plan", "pro")])
+        .with(&[("region", "eu")])
+        .inc();
+    // The same label twice: the last value wins, no duplicate name.
+    orders.with(&[("plan", "a"), ("plan", "b")]).inc();
+
+    // A second meaning for a name is not exported under the first one's type.
+    let clash = metrics.gauge("orders_total", "Not a counter.");
+    clash.set(-5);
+    assert_eq!(clash.get(), -5, "it still works for the code holding it");
+    // Built-in names are taken.
+    metrics.counter("http_requests_total", "Mine.").inc();
+
+    let text = metrics.render();
+    assert!(
+        text.contains(r#"orders_total{plan="pro",region="eu"} 3"#),
+        "{text}"
+    );
+    assert!(text.contains(r#"orders_total{plan="b"} 1"#), "{text}");
+    assert!(!text.contains("-5"), "{text}");
+    assert!(!text.contains("Mine."), "{text}");
+    assert_eq!(text.matches("# TYPE orders_total").count(), 1, "{text}");
+    assert_eq!(
+        text.matches("# TYPE http_requests_total").count(),
+        1,
+        "{text}"
+    );
+}

@@ -49,7 +49,7 @@ pub fn rate_limit(
 ) -> impl Fn(Request, Next) -> Pin<Box<dyn Future<Output = Response> + Send>> + Send + Sync + 'static
 {
     let (max, window, key) = limit.into_parts();
-    let window_ms = u64::try_from(window.as_millis()).unwrap_or(u64::MAX).max(1);
+    let window_ms = crate::millis(window);
     let prefix = format!("ratelimit:{name}:");
     let script = redis::Script::new(COUNT);
 

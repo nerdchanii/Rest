@@ -19,6 +19,28 @@ pub trait SessionStore: Send + Sync + 'static {
     /// The data saved under `id`, unless it expired or never existed.
     async fn load(&self, id: &str) -> Result<Option<String>>;
     async fn delete(&self, id: &str) -> Result<()>;
+
+    /// Replace the data under `id` only if a session is still there, and
+    /// say whether it was. This is what keeps a session that was just
+    /// ended (a logout in another request) from coming back.
+    ///
+    /// The default is `load` then `save`, which leaves a small window;
+    /// stores that can do it in one step should override it.
+    async fn replace(&self, id: &str, data: String, ttl: Duration) -> Result<bool> {
+        if self.load(id).await?.is_none() {
+            return Ok(false);
+        }
+        self.save(id, data, ttl).await?;
+        Ok(true)
+    }
+}
+
+/// `now + ttl`, or the far future when that is beyond what the clock can hold.
+fn expiry(now: Instant, ttl: Duration) -> Instant {
+    const FAR: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
+    now.checked_add(ttl)
+        .or_else(|| now.checked_add(FAR))
+        .unwrap_or(now)
 }
 
 /// Sessions kept in this process's memory.
@@ -66,8 +88,20 @@ impl SessionStore for MemorySessionStore {
                 *last = Some(now);
             }
         }
-        sessions.insert(id.to_owned(), (data, now + ttl));
+        sessions.insert(id.to_owned(), (data, expiry(now, ttl)));
         Ok(())
+    }
+
+    async fn replace(&self, id: &str, data: String, ttl: Duration) -> Result<bool> {
+        let now = Instant::now();
+        let mut sessions = self.lock();
+        match sessions.get_mut(id) {
+            Some(entry) if entry.1 > now => {
+                *entry = (data, expiry(now, ttl));
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
     }
 
     async fn load(&self, id: &str) -> Result<Option<String>> {
@@ -281,9 +315,8 @@ impl Sessions {
             data,
         };
         self.store
-            .save(&id, serde_json::to_string(&stored)?, self.ttl.min(left))
-            .await?;
-        Ok(true)
+            .replace(&id, serde_json::to_string(&stored)?, self.ttl.min(left))
+            .await
     }
 
     /// End the request's session and return the cookie that removes it.

@@ -161,6 +161,8 @@ impl<IO: AsyncWrite + Unpin> AsyncWrite for WriteTimeout<IO> {
 pub(crate) struct ConnectionGuard {
     pub(crate) slot: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
     pub(crate) shutdown: tokio::sync::watch::Receiver<bool>,
+    /// The connection is encrypted by this server.
+    pub(crate) secure: bool,
 }
 
 /// An HTTP/2 connection that does not answer a ping within this time is
@@ -302,7 +304,14 @@ impl Server {
                 guard: ConnectionGuard {
                     slot,
                     shutdown: shutdown_watch.clone(),
+                    secure: false,
                 },
+            };
+            #[cfg(feature = "tls")]
+            let context = {
+                let mut context = context;
+                context.guard.secure = self.tls.is_some();
+                context
             };
             #[cfg(feature = "tls")]
             let tls = self.tls.clone();

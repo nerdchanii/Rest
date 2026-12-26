@@ -154,6 +154,17 @@ fn rejects_tokens_that_do_not_check_out() {
             issuer.token(rs.clone(), change("nbf", (now() + 600).into())),
         ),
         (
+            "unreadable nbf",
+            issuer.token(rs.clone(), change("nbf", "9999999999".into())),
+        ),
+        (
+            "critical extension nobody understands",
+            issuer.token(
+                json!({ "alg": "RS256", "kid": "rsa-1", "crit": ["exp"] }),
+                claims(),
+            ),
+        ),
+        (
             "wrong issuer",
             issuer.token(rs.clone(), change("iss", "https://evil.test/".into())),
         ),
@@ -242,4 +253,20 @@ fn keys_can_be_rotated_and_bad_documents_are_refused() {
     assert!(verifier
         .verify::<Claims>(&issuer.token(json!({ "alg": "ES256" }), claims()))
         .is_ok());
+}
+
+#[test]
+fn keys_declared_for_another_algorithm_are_not_used() {
+    let issuer = Issuer::new();
+    // The same RSA key, but published for RS512 only.
+    let jwks = issuer
+        .jwks()
+        .replace("\"alg\":\"RS256\"", "\"alg\":\"RS512\"");
+    assert_ne!(jwks, issuer.jwks(), "the document was changed");
+    let verifier = JwtVerifier::from_jwks(&jwks).unwrap();
+    let token = issuer.token(json!({ "alg": "RS256", "kid": "rsa-1" }), claims());
+    assert!(verifier.verify::<Value>(&token).is_err());
+    // The other key in the document still works.
+    let token = issuer.token(json!({ "alg": "ES256", "kid": "ec-1" }), claims());
+    assert!(verifier.verify::<Value>(&token).is_ok());
 }

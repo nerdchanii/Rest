@@ -291,6 +291,9 @@ impl Router {
     }
 }
 
+/// The values of a matched path's parameters, by name.
+type PathParams = Vec<(Box<str>, Box<str>)>;
+
 /// A route's handler and its pattern, e.g. `/todos/{id}`.
 type Matched = (BoxHandler, Arc<str>);
 
@@ -300,50 +303,43 @@ struct RouteTable {
 }
 
 impl RouteTable {
-    fn dispatch(&self, mut req: Request) -> BoxFuture<'static, Response> {
-        let path = trim_trailing_slash(req.uri.path());
-        let found = self
+    /// The handler and path parameters of the `method` route for `path`.
+    fn find(&self, method: &Method, path: &str) -> Option<(Matched, PathParams)> {
+        let matched = self
             .methods
             .iter()
-            .find(|(method, _)| *method == req.method)
-            .and_then(|(_, router)| router.at(path).ok())
-            .map(|matched| {
-                let params = matched
-                    .params
-                    .iter()
-                    .map(|(key, value)| {
-                        (
-                            key.into(),
-                            percent_decode_str(value).decode_utf8_lossy().into(),
-                        )
-                    })
-                    .collect::<Vec<(Box<str>, Box<str>)>>();
-                (matched.value.clone(), params)
-            });
+            .find(|(candidate, _)| candidate == method)
+            .and_then(|(_, router)| router.at(path).ok())?;
+        let params = matched
+            .params
+            .iter()
+            .map(|(key, value)| {
+                (
+                    key.into(),
+                    percent_decode_str(value).decode_utf8_lossy().into(),
+                )
+            })
+            .collect();
+        Some((matched.value.clone(), params))
+    }
+
+    fn dispatch(&self, mut req: Request) -> BoxFuture<'static, Response> {
+        let path = trim_trailing_slash(req.uri.path());
+        let is_head = req.method == Method::HEAD;
+        // `HEAD` is answered by the `GET` route, without the body. The
+        // handler still sees the method the client sent.
+        let found = self
+            .find(&req.method, path)
+            .or_else(|| is_head.then(|| self.find(&Method::GET, path)).flatten());
 
         if let Some(((handler, pattern), params)) = found {
             req.set_route(pattern, params);
-            return handler(req);
-        }
-
-        // `HEAD` is answered by the `GET` route, without the body.
-        if req.method == Method::HEAD {
-            req.method = Method::GET;
-            let response = self.dispatch(req);
-            return Box::pin(async move {
-                let mut response = response.await;
-                // Say how long the body would have been, as `GET` does.
-                if !response.is_streaming()
-                    && !response.headers.contains_key(http::header::CONTENT_LENGTH)
-                {
-                    response
-                        .headers
-                        .insert(http::header::CONTENT_LENGTH, response.body.len().into());
-                }
-                // Dropping a stream tells its producer nobody is listening.
-                response.stream = None;
-                response.with_body(bytes::Bytes::new())
-            });
+            let response = handler(req);
+            return if is_head {
+                Box::pin(async move { without_body(response.await) })
+            } else {
+                response
+            };
         }
 
         let allowed: Vec<&str> = self
@@ -354,7 +350,12 @@ impl RouteTable {
             .collect();
         let response = if allowed.is_empty() {
             if let Some(fallback) = &self.fallback {
-                return fallback(req);
+                let response = fallback(req);
+                return if is_head {
+                    Box::pin(async move { without_body(response.await) })
+                } else {
+                    response
+                };
             }
             Error::not_found("route not found").into_response()
         } else {
@@ -366,6 +367,19 @@ impl RouteTable {
         };
         Box::pin(std::future::ready(response))
     }
+}
+
+/// The answer to a `HEAD` request: the headers `GET` would send, no body.
+fn without_body(mut response: Response) -> Response {
+    // Say how long the body would have been, as `GET` does.
+    if !response.is_streaming() && !response.headers.contains_key(http::header::CONTENT_LENGTH) {
+        response
+            .headers
+            .insert(http::header::CONTENT_LENGTH, response.body.len().into());
+    }
+    // Dropping a stream tells its producer nobody is listening.
+    response.stream = None;
+    response.with_body(bytes::Bytes::new())
 }
 
 /// A built application: cheap to clone, safe to share.

@@ -25,6 +25,10 @@ Nothing has been published to crates.io yet; this is what 0.1.0 will contain.
 - Health reports, Prometheus metrics (request metrics, custom counters and gauges)
 - `ws`: WebSocket; `tls`: HTTPS; `tower`: tower layers as middleware
 
+### Examples
+
+- `examples/blog`: accounts (Argon2, JWT), SQLite, transactions, tests on a temporary database
+
 ### Ecosystem
 
 - `rest-rs-redis`: shared sessions, rate limiting across instances, locks

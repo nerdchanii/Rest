@@ -104,3 +104,24 @@ mod tests {
         assert!(!shown.contains("hunter2"), "{shown}");
     }
 }
+
+/// A duration as the milliseconds Redis accepts: at least 1, and within
+/// what it can add to the current time (about 100 years at most).
+pub(crate) fn millis(duration: std::time::Duration) -> u64 {
+    const MOST: u64 = 100 * 365 * 24 * 60 * 60 * 1000;
+    u64::try_from(duration.as_millis())
+        .unwrap_or(MOST)
+        .clamp(1, MOST)
+}
+
+#[cfg(test)]
+mod millis_tests {
+    use std::time::Duration;
+
+    #[test]
+    fn durations_are_clamped_to_what_redis_accepts() {
+        assert_eq!(super::millis(Duration::ZERO), 1);
+        assert_eq!(super::millis(Duration::from_secs(2)), 2000);
+        assert!(super::millis(Duration::MAX) < i64::MAX as u64 / 1000);
+    }
+}

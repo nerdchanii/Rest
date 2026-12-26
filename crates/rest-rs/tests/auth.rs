@@ -277,3 +277,41 @@ async fn sessions_end_at_their_maximum_lifetime_however_often_they_are_updated()
     assert!(sessions.load::<Login>(&request()).await.unwrap().is_none());
     assert!(!sessions.update(&request(), &login).await.unwrap());
 }
+
+#[tokio::test]
+async fn sessions_that_never_expire_do_not_overflow() {
+    let login = Login {
+        user: "ada".into(),
+        visits: 0,
+    };
+    let sessions = Sessions::new(Arc::new(MemorySessionStore::new()))
+        .ttl(Duration::MAX)
+        .max_lifetime(Duration::MAX)
+        .secure(false);
+    let response = Response::no_content().with_cookie(sessions.start(&login).await.unwrap());
+    let request = Request::get("/").with_header("cookie", &cookie_pair(&response));
+    assert!(sessions.load::<Login>(&request).await.unwrap().is_some());
+    assert!(sessions.update(&request, &login).await.unwrap());
+}
+
+#[tokio::test]
+async fn updating_cannot_bring_back_an_ended_session() {
+    let store = MemorySessionStore::new();
+    store
+        .save("id", "old".into(), Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert!(store
+        .replace("id", "new".into(), Duration::from_secs(60))
+        .await
+        .unwrap());
+    assert_eq!(store.load("id").await.unwrap().as_deref(), Some("new"));
+
+    // Logged out in another request: the update finds nothing and adds nothing.
+    store.delete("id").await.unwrap();
+    assert!(!store
+        .replace("id", "again".into(), Duration::from_secs(60))
+        .await
+        .unwrap());
+    assert!(store.load("id").await.unwrap().is_none());
+}

@@ -171,7 +171,19 @@ async fn ordinary_requests_to_a_websocket_route_are_refused() {
 /// The handshake status for `path` with the given `origin` header: 101 when
 /// the socket opens.
 async fn handshake(addr: SocketAddr, path: &str, origin: Option<String>) -> u16 {
+    handshake_with(addr, path, origin, &[]).await
+}
+
+async fn handshake_with(
+    addr: SocketAddr,
+    path: &str,
+    origin: Option<String>,
+    headers: &[(&'static str, &'static str)],
+) -> u16 {
     let mut request = format!("ws://{addr}{path}").into_client_request().unwrap();
+    for (name, value) in headers {
+        request.headers_mut().insert(*name, value.parse().unwrap());
+    }
     if let Some(origin) = origin {
         request
             .headers_mut()
@@ -221,4 +233,20 @@ async fn a_malformed_handshake_key_is_refused() {
     let read = stream.read(&mut buffer).await.unwrap();
     let response = String::from_utf8_lossy(&buffer[..read]).into_owned();
     assert!(response.starts_with("HTTP/1.1 400"), "{response}");
+}
+
+#[tokio::test]
+async fn an_encrypted_site_refuses_its_own_unencrypted_pages() {
+    let addr = start().await;
+    // Behind a proxy that terminates HTTPS, a plain-http page on the same
+    // host may have been altered on the network: not the same site.
+    let https = [("x-forwarded-proto", "https")];
+    assert_eq!(
+        handshake_with(addr, "/echo", Some(format!("http://{addr}")), &https).await,
+        403
+    );
+    assert_eq!(
+        handshake_with(addr, "/echo", Some(format!("https://{addr}")), &https).await,
+        101
+    );
 }

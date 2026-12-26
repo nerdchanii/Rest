@@ -114,11 +114,16 @@ impl Options {
 }
 
 /// Whether `origin` (`https://example.com:8443`) names the same host and
-/// port as the `host` header.
-fn same_origin(origin: &str, host: Option<&str>) -> bool {
-    let Some((_scheme, authority)) = origin.split_once("://") else {
+/// port as the `host` header. On an encrypted connection the page must be
+/// encrypted too: a plain `http://` page on the same host could have been
+/// tampered with on the network.
+fn same_origin(origin: &str, host: Option<&str>, secure: bool) -> bool {
+    let Some((scheme, authority)) = origin.split_once("://") else {
         return false;
     };
+    if secure && !scheme.eq_ignore_ascii_case("https") {
+        return false;
+    }
     host.is_some_and(|host| host.eq_ignore_ascii_case(authority))
 }
 
@@ -244,7 +249,15 @@ where
     } else {
         // By default a page may connect only from the site itself.
         // Clients that are not browsers send no origin.
-        origin.is_none_or(|origin| same_origin(origin, req.header("host")))
+        // Encrypted here, or at a proxy that says so. A browser page
+        // cannot set this header, so trusting it only ever refuses more.
+        let secure = req
+            .extension::<crate::server::ConnectionGuard>()
+            .is_some_and(|guard| guard.secure)
+            || req
+                .header("x-forwarded-proto")
+                .is_some_and(|proto| proto.eq_ignore_ascii_case("https"));
+        origin.is_none_or(|origin| same_origin(origin, req.header("host"), secure))
     };
     if !origin_allowed {
         return Err(Error::forbidden("origin not allowed"));

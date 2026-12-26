@@ -13,11 +13,107 @@ pub struct Name {
 }
 
 const KEYWORDS: &[&str] = &[
-    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern",
-    "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub",
-    "ref", "return", "self", "static", "struct", "super", "trait", "true", "type", "unsafe", "use",
-    "where", "while", "abstract", "become", "box", "do", "final", "macro", "override", "priv",
-    "try", "typeof", "unsized", "virtual", "yield", "test", "main", "lib", "config", "health",
+    "as",
+    "async",
+    "await",
+    "break",
+    "const",
+    "continue",
+    "crate",
+    "dyn",
+    "else",
+    "enum",
+    "extern",
+    "false",
+    "fn",
+    "for",
+    "if",
+    "impl",
+    "in",
+    "let",
+    "loop",
+    "match",
+    "mod",
+    "move",
+    "mut",
+    "pub",
+    "ref",
+    "return",
+    "self",
+    "static",
+    "struct",
+    "super",
+    "trait",
+    "true",
+    "type",
+    "unsafe",
+    "use",
+    "where",
+    "while",
+    "abstract",
+    "become",
+    "box",
+    "do",
+    "final",
+    "macro",
+    "override",
+    "priv",
+    "try",
+    "typeof",
+    "unsized",
+    "virtual",
+    "yield",
+    "test",
+    "main",
+    "lib",
+    "config",
+    "health",
+    // `tests/api.rs` is the starter test of every project.
+    "api",
+    // Types the generated code uses: a resource with one of these names
+    // would shadow them.
+    "result",
+    "error",
+    "request",
+    "response",
+    "json",
+    "string",
+    "option",
+    "vec",
+    "arc",
+    "some",
+    "none",
+    "ok",
+    "err",
+    "module",
+    "controller",
+    "application",
+    "app",
+    "schema",
+    "validate",
+    "status_code",
+    "method",
+    "router",
+    "server",
+    "guard",
+    "interceptor",
+    "next",
+    "bytes",
+    "query",
+    "mutex",
+    "hash_map",
+    "serialize",
+    "deserialize",
+    // Crates a project depends on.
+    "rest_rs",
+    "std",
+    "core",
+    "alloc",
+    "serde",
+    "serde_json",
+    "tokio",
+    "tracing",
+    "tracing_subscriber",
 ];
 
 impl Name {
@@ -25,11 +121,24 @@ impl Name {
     pub fn parse(input: &str) -> Result<Self, String> {
         let mut words: Vec<String> = Vec::new();
         let mut start_word = true;
-        for character in input.chars() {
+        let characters: Vec<char> = input.chars().collect();
+        for (index, &character) in characters.iter().enumerate() {
             match character {
                 '-' | '_' | ' ' => start_word = true,
                 c if c.is_ascii_alphanumeric() => {
-                    if start_word || (c.is_ascii_uppercase() && !words.is_empty()) {
+                    // A capital starts a word after a lowercase letter or
+                    // digit (`orderItem`), and at the end of an acronym
+                    // (`APIKey` is `api` + `key`, not five words).
+                    let previous = index.checked_sub(1).map(|i| characters[i]);
+                    let next = characters.get(index + 1);
+                    let boundary = c.is_ascii_uppercase()
+                        && previous.is_some_and(|p| {
+                            p.is_ascii_lowercase()
+                                || p.is_ascii_digit()
+                                || (p.is_ascii_uppercase()
+                                    && next.is_some_and(|n| n.is_ascii_lowercase()))
+                        });
+                    if start_word || boundary {
                         words.push(String::new());
                     }
                     if words.is_empty() {
@@ -140,6 +249,31 @@ mod tests {
     fn bad_names_are_refused_with_a_reason() {
         for input in ["", "---", "1st", "fn", "a/b", "config"] {
             assert!(Name::parse(input).is_err(), "{input}");
+        }
+        // Names that would shadow types the generated code uses, or the
+        // starter test file.
+        for input in [
+            "result",
+            "Error",
+            "request",
+            "api",
+            "rest-rs",
+            "status-code",
+        ] {
+            assert!(Name::parse(input).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn acronyms_stay_together() {
+        for (input, snake, route) in [
+            ("APIKey", "api_key", "api-keys"),
+            ("HTTPServerLog", "http_server_log", "http-server-logs"),
+            ("userID", "user_id", "user-ids"),
+            ("OAuth2Client", "o_auth2_client", "o-auth2-clients"),
+        ] {
+            let name = Name::parse(input).unwrap();
+            assert_eq!((name.snake.as_str(), name.route.as_str()), (snake, route));
         }
     }
 }

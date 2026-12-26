@@ -341,6 +341,11 @@ pub mod __private {
 
     pub use crate::aspect::never_failed;
 
+    /// The schema of a path parameter read from the `Request` directly.
+    pub fn string_schema() -> serde_json::Value {
+        serde_json::json!({ "type": "string" })
+    }
+
     /// Tells whether a method's output is a failure, whatever name its
     /// `Result` type goes by.
     pub struct Outcome<'a, T>(pub &'a T);

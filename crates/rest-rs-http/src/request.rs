@@ -339,7 +339,10 @@ impl Request {
                         collect_limited(timed, self.body_limit).await
                     }
                     #[cfg(feature = "tower")]
-                    Body::Boxed(boxed) => collect_limited(boxed, self.body_limit).await,
+                    Body::Boxed(boxed) => {
+                        let timed = IdleTimeout::new(boxed, self.body_read_timeout);
+                        collect_limited(timed, self.body_limit).await
+                    }
                     Body::Empty | Body::Bytes(_) | Body::Failed(_) => unreachable!("handled above"),
                 };
                 let bytes = match read {
@@ -384,7 +387,9 @@ impl Request {
                     max_bytes,
                 ),
                 #[cfg(feature = "tower")]
-                Body::Boxed(boxed) => stream_limited(boxed, max_bytes),
+                Body::Boxed(boxed) => {
+                    stream_limited(IdleTimeout::new(boxed, self.body_read_timeout), max_bytes)
+                }
             };
         stream
     }

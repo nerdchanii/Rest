@@ -1026,6 +1026,29 @@ mod api_docs {
         async fn file(&self, #[param] path: String) -> String {
             path
         }
+
+        /// Returns nothing: `204`, in the document too.
+        #[delete("/{id}")]
+        async fn remove(&self, #[param("id")] _id: u64) -> Result<()> {
+            Ok(())
+        }
+
+        /// Returns nothing, with a status of its own.
+        #[post("/{id}/reprint")]
+        #[status(202)]
+        async fn reprint(&self, #[param("id")] _id: u64) -> Result<()> {
+            Ok(())
+        }
+
+        /// Reads its path parameter from the request itself.
+        #[get("/{id}/cover/{size}")]
+        async fn cover(&self, req: Request) -> Result<String> {
+            Ok(format!(
+                "{}/{}",
+                req.param::<u64>("id")?,
+                req.param::<String>("size")?
+            ))
+        }
     }
 
     #[module(providers(Bouncer), controllers(BookController))]
@@ -1051,7 +1074,9 @@ mod api_docs {
                 "/books",
                 "/books/files/{path}",
                 "/books/{id}",
-                "/books/{id}/raw"
+                "/books/{id}/cover/{size}",
+                "/books/{id}/raw",
+                "/books/{id}/reprint"
             ]
         );
 
@@ -1073,12 +1098,15 @@ mod api_docs {
                         "minLength": 1,
                         "maxLength": 200
                     },
-                    "pageCount": { "type": "integer", "minimum": 1, "maximum": 10000 },
+                    "pageCount": { "type": ["integer", "null"], "minimum": 1, "maximum": 10000 },
                     "tags": { "type": "array", "items": { "type": "string" }, "maxItems": 5 },
                     "priority": { "$ref": "#/components/schemas/Priority" },
                     "inStock": { "type": "boolean" },
-                    "sequel": { "$ref": "#/components/schemas/Book", "description": "A type may contain itself." },
-                    "contact": { "type": "string", "format": "email" }
+                    "sequel": {
+                        "anyOf": [{ "$ref": "#/components/schemas/Book" }, { "type": "null" }],
+                        "description": "A type may contain itself."
+                    },
+                    "contact": { "type": ["string", "null"], "format": "email" }
                 },
                 "required": ["id", "title", "tags", "priority"]
             })
@@ -1152,6 +1180,48 @@ mod api_docs {
             document["paths"]["/books/files/{path}"]["get"]["parameters"][0]["name"],
             "path"
         );
+
+        // A handler that returns nothing answers 204, and the document agrees.
+        let remove = &document["paths"]["/books/{id}"]["delete"]["responses"];
+        assert!(
+            remove.get("204").is_some() && remove.get("200").is_none(),
+            "{remove}"
+        );
+        assert_eq!(
+            app_response(Request::delete("/books/1")).await,
+            StatusCode::NO_CONTENT
+        );
+        // ...unless it names another status, which then applies to both.
+        let reprint = &document["paths"]["/books/{id}/reprint"]["post"]["responses"];
+        assert!(
+            reprint.get("202").is_some() && reprint.get("204").is_none(),
+            "{reprint}"
+        );
+        assert_eq!(
+            app_response(Request::post("/books/1/reprint")).await,
+            StatusCode::ACCEPTED
+        );
+
+        // Every `{name}` in a path is described, also when the handler
+        // reads it from the request.
+        assert_eq!(
+            document["paths"]["/books/{id}/cover/{size}"]["get"]["parameters"],
+            json!([
+                { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+                { "name": "size", "in": "path", "required": true, "schema": { "type": "string" } }
+            ])
+        );
+    }
+
+    async fn app_response(request: Request) -> StatusCode {
+        Application::create::<BookModule>()
+            .await
+            .unwrap()
+            .build()
+            .unwrap()
+            .handle(request)
+            .await
+            .status
     }
 
     #[tokio::test]

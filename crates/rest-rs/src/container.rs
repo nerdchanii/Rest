@@ -15,7 +15,7 @@ pub struct Container {
     /// Keyed by (owning module, provider type): each module owns its providers.
     instances: HashMap<(TypeId, TypeId), Arc<dyn Any + Send + Sync>>,
     /// Replacements keyed by the injected type; each value is an `Arc<T>`.
-    overrides: HashMap<TypeId, Box<dyn Any>>,
+    overrides: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
     resolving: Vec<((TypeId, TypeId), &'static str)>,
     modules: HashSet<TypeId>,
     hooks: Vec<LifecycleHook>,
@@ -27,7 +27,7 @@ impl Container {
         Self::default()
     }
 
-    pub(crate) fn set_override<T: ?Sized + 'static>(&mut self, instance: Arc<T>) {
+    pub(crate) fn set_override<T: ?Sized + Send + Sync + 'static>(&mut self, instance: Arc<T>) {
         self.overrides.insert(TypeId::of::<T>(), Box::new(instance));
     }
 

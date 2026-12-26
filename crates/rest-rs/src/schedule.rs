@@ -73,6 +73,13 @@ use tokio::task::JoinHandle;
 
 use crate::{Container, Error, Injectable, Result};
 
+/// What a job's schedule says to do next.
+enum Step {
+    Sleep(Duration),
+    Run,
+    End,
+}
+
 /// Runs jobs on an interval until [`Scheduler::shutdown`].
 pub struct Scheduler {
     stop: watch::Sender<bool>,
@@ -101,7 +108,16 @@ impl Scheduler {
         Fut: Future<Output = std::result::Result<(), E>> + Send + 'static,
         E: std::fmt::Debug,
     {
-        self.run(name, move || Some(interval), job);
+        let mut slept = false;
+        let wait = move || {
+            slept = !slept;
+            if slept {
+                Step::Sleep(interval)
+            } else {
+                Step::Run
+            }
+        };
+        self.run(name, wait, job);
     }
 
     /// Run `job` at the times a cron expression names, in UTC.
@@ -126,20 +142,38 @@ impl Scheduler {
         Fut: Future<Output = std::result::Result<(), E>> + Send + 'static,
         E: std::fmt::Debug,
     {
+        // The wall clock and the timer's clock drift apart (clock
+        // adjustments, a suspended machine), so the wait is a series of
+        // short sleeps, each followed by a fresh look at the wall clock.
+        // Waking early then never runs the job early, or twice.
+        const LONGEST_SLEEP: Duration = Duration::from_secs(60);
+        let mut target: Option<u64> = None;
         let wait = move || {
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default();
-            let next = cron.next_after(now.as_secs())?;
-            Some(Duration::from_secs(next).saturating_sub(now))
+            let due = match target {
+                Some(due) => due,
+                None => match cron.next_after(now.as_secs()) {
+                    Some(due) => *target.insert(due),
+                    None => return Step::End,
+                },
+            };
+            let left = Duration::from_secs(due).saturating_sub(now);
+            if left.is_zero() {
+                target = None;
+                Step::Run
+            } else {
+                Step::Sleep(left.min(LONGEST_SLEEP))
+            }
         };
         self.run(name, wait, job);
     }
 
-    /// Sleep for what `wait` says, run the job, repeat. `None` ends the job.
-    fn run<W, F, Fut, E>(&self, name: &'static str, wait: W, job: F)
+    /// Do what `wait` says, over and over: sleep, run the job, or stop.
+    fn run<W, F, Fut, E>(&self, name: &'static str, mut wait: W, job: F)
     where
-        W: Fn() -> Option<Duration> + Send + 'static,
+        W: FnMut() -> Step + Send + 'static,
         F: Fn() -> Fut + Send + Sync + 'static,
         Fut: Future<Output = std::result::Result<(), E>> + Send + 'static,
         E: std::fmt::Debug,
@@ -147,13 +181,21 @@ impl Scheduler {
         let mut stop = self.stop.subscribe();
         let handle = tokio::spawn(async move {
             loop {
-                let Some(delay) = wait() else {
-                    tracing::warn!(job = name, "the schedule has no further run; the job stops");
-                    return;
-                };
-                tokio::select! {
-                    _ = tokio::time::sleep(delay) => {}
-                    _ = stop.wait_for(|stopped| *stopped) => return,
+                match wait() {
+                    Step::Run => {}
+                    Step::Sleep(delay) => {
+                        tokio::select! {
+                            _ = tokio::time::sleep(delay) => continue,
+                            _ = stop.wait_for(|stopped| *stopped) => return,
+                        }
+                    }
+                    Step::End => {
+                        tracing::warn!(
+                            job = name,
+                            "the schedule has no further run; the job stops"
+                        );
+                        return;
+                    }
                 }
                 // A run in progress is allowed to finish during shutdown.
                 // `job()` is called inside the guarded future, so a panic
@@ -262,8 +304,8 @@ impl Cron {
             days: field(day, 1, 31).map_err(|e| invalid(format!("day of month: {e}")))?,
             months: field(month, 1, 12).map_err(|e| invalid(format!("month: {e}")))?,
             weekdays,
-            days_restricted: !day.starts_with('*'),
-            weekdays_restricted: !weekday.starts_with('*'),
+            days_restricted: restricted(day),
+            weekdays_restricted: restricted(weekday),
             offset_minutes: 0,
         })
     }
@@ -280,10 +322,14 @@ impl Cron {
     /// `0 0 31 2 *`).
     pub fn next_after(&self, unix_seconds: u64) -> Option<u64> {
         let offset = self.offset_minutes * 60;
-        let local = i64::try_from(unix_seconds).ok()? + offset;
+        let local = i64::try_from(unix_seconds).ok()?.checked_add(offset)?;
         // The start of the next minute.
         let mut minute = local.div_euclid(60) + 1;
         let limit = minute + 8 * 366 * 24 * 60;
+        // Far beyond any real date; keeps the arithmetic below in range.
+        if limit > i64::MAX / 120 {
+            return None;
+        }
         while minute < limit {
             let day = minute.div_euclid(24 * 60);
             if !self.day_matches(day) {
@@ -320,9 +366,21 @@ impl Cron {
     }
 }
 
+/// Whether a day field narrows the days. `*` and `*/n` do not (as in
+/// cron), and neither does a list that contains `*`.
+fn restricted(text: &str) -> bool {
+    !text
+        .split(',')
+        .any(|part| part == "*" || part.starts_with("*/"))
+}
+
 /// One cron field as a bit set of the values it allows.
 fn field(text: &str, min: u32, max: u32) -> std::result::Result<u64, String> {
     let number = |part: &str| -> std::result::Result<u32, String> {
+        // `parse` alone would take `+5`.
+        if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(format!("`{part}` is not a number"));
+        }
         let value: u32 = part
             .parse()
             .map_err(|_| format!("`{part}` is not a number"))?;
@@ -459,5 +517,32 @@ mod tests {
             let error = format!("{:?}", Cron::parse(expression).unwrap_err());
             assert!(error.contains(reason), "{expression}: {error}");
         }
+    }
+
+    #[test]
+    fn a_star_anywhere_in_a_day_field_leaves_it_unrestricted() {
+        // Mondays only, whichever way the day-of-month list is written.
+        // From Tuesday 12:34:56 the next Monday midnight is 5 days 11:25:04 away.
+        let monday = 5 * 86_400 + 11 * 3_600 + 25 * 60 + 4;
+        assert_eq!(next("0 0 * * 1"), monday);
+        assert_eq!(next("0 0 *,5 * 1"), monday);
+        assert_eq!(next("0 0 5,* * 1"), monday);
+        // A real restriction on both is "either": the 11th comes first.
+        assert_eq!(next("0 0 11 * 1"), 11 * 3_600 + 25 * 60 + 4);
+    }
+
+    #[test]
+    fn numbers_are_digits_only_and_far_times_do_not_overflow() {
+        for expression in ["+5 * * * *", "* -1 * * *", "1e1 * * * *", " * * * *"] {
+            assert!(Cron::parse(expression).is_err(), "{expression}");
+        }
+        let cron = Cron::parse("* * * * *").unwrap();
+        assert_eq!(cron.next_after(u64::MAX), None);
+        assert_eq!(cron.next_after(i64::MAX as u64), None);
+        assert_eq!(
+            cron.utc_offset_minutes(i32::MAX)
+                .next_after(i64::MAX as u64),
+            None
+        );
     }
 }

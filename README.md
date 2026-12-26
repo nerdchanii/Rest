@@ -69,7 +69,13 @@ async fn main() -> Result<()> {
 }
 ```
 
-전체 예제는 `examples/todo`(프레임워크)와 `examples/hello`(코어만)에 있습니다.
+예제:
+
+| 예제 | 내용 |
+|---|---|
+| `examples/hello` | 코어만 사용 |
+| `examples/todo` | 모듈·DI·가드·인터셉터 구조 |
+| `examples/blog` | 회원가입·로그인(Argon2, JWT), SQLite, 트랜잭션, 임시 DB로 하는 테스트 |
 
 ```bash
 cargo run -p todo

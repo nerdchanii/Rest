@@ -8,6 +8,7 @@ Start with AGENTS.md: it has the rules and the patterns for writing code with th
 
 - [AGENTS.md](AGENTS.md): rules, handler argument table, common errors and their fixes
 - [examples/todo](examples/todo): a complete application laid out the recommended way
+- [examples/blog](examples/blog): accounts with JWT, a SQL database with transactions, and tests against a temporary database
 - `rest new <name>` and `rest generate resource <name>` (crate `rest-rs-cli`) create working code to start from
 
 ## Guide (Korean)

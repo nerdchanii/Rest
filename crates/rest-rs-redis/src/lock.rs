@@ -69,7 +69,7 @@ impl RedisLock {
             .arg(&token)
             .arg("NX")
             .arg("PX")
-            .arg(u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX).max(1))
+            .arg(crate::millis(ttl))
             .query_async(&mut self.redis.connection())
             .await
             .map_err(|e| failed("taking the lock failed", &e))?;

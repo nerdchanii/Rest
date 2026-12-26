@@ -59,6 +59,13 @@ struct Inner {
     custom: Mutex<BTreeMap<String, Arc<Family>>>,
 }
 
+/// Names taken by the request metrics.
+const BUILT_IN: [&str; 3] = [
+    "http_requests_total",
+    "http_request_duration_seconds",
+    "http_requests_in_flight",
+];
+
 /// One application-defined metric and its labelled series.
 struct Family {
     help: String,
@@ -67,11 +74,23 @@ struct Family {
     series: Mutex<BTreeMap<String, Arc<AtomicI64>>>,
 }
 
+/// Label pairs in a canonical form: sanitized names, sorted, one value
+/// per name (the last one given wins).
+type Labels = Vec<(String, String)>;
+
+fn merge(base: &Labels, more: &[(&str, &str)]) -> Labels {
+    let mut merged: BTreeMap<String, String> = base.iter().cloned().collect();
+    for (name, value) in more {
+        merged.insert(sanitize(name), (*value).to_owned());
+    }
+    merged.into_iter().collect()
+}
+
 impl Family {
-    fn series(&self, labels: &[(&str, &str)]) -> Arc<AtomicI64> {
+    fn series(&self, labels: &Labels) -> Arc<AtomicI64> {
         let key = labels
             .iter()
-            .map(|(name, value)| format!("{}=\"{}\"", sanitize(name), escape(value)))
+            .map(|(name, value)| format!("{name}=\"{}\"", escape(value)))
             .collect::<Vec<_>>()
             .join(",");
         self.series
@@ -89,6 +108,7 @@ impl Family {
 #[derive(Clone)]
 pub struct Counter {
     family: Arc<Family>,
+    labels: Labels,
     value: Arc<AtomicI64>,
 }
 
@@ -106,10 +126,15 @@ impl Counter {
     ///
     /// Every distinct combination is kept in memory forever: use values
     /// from a small fixed set (a plan, a region), never user input or ids.
+    ///
+    /// The order of the labels does not matter, and calls add up:
+    /// `.with(&[("plan", "pro")]).with(&[("region", "eu")])` has both.
     pub fn with(&self, labels: &[(&str, &str)]) -> Counter {
+        let labels = merge(&self.labels, labels);
         Counter {
+            value: self.family.series(&labels),
             family: self.family.clone(),
-            value: self.family.series(labels),
+            labels,
         }
     }
 
@@ -124,6 +149,7 @@ impl Counter {
 #[derive(Clone)]
 pub struct Gauge {
     family: Arc<Family>,
+    labels: Labels,
     value: Arc<AtomicI64>,
 }
 
@@ -147,9 +173,11 @@ impl Gauge {
     /// The same gauge for one combination of label values. See
     /// [`Counter::with`] for the caution about label values.
     pub fn with(&self, labels: &[(&str, &str)]) -> Gauge {
+        let labels = merge(&self.labels, labels);
         Gauge {
+            value: self.family.series(&labels),
             family: self.family.clone(),
-            value: self.family.series(labels),
+            labels,
         }
     }
 
@@ -183,33 +211,60 @@ impl Metrics {
     ///
     /// Asking again for the same name returns the same counter. Characters
     /// that are not allowed in a metric name become `_`.
+    ///
+    /// A name already used by a gauge or by the built-in request metrics
+    /// is logged as an error and the metric is left out of the output.
     pub fn counter(&self, name: &str, help: &str) -> Counter {
         let family = self.family(name, help, "counter");
-        let value = family.series(&[]);
-        Counter { family, value }
+        let value = family.series(&Labels::new());
+        Counter {
+            family,
+            labels: Labels::new(),
+            value,
+        }
     }
 
     /// A gauge of your own. See [`Metrics::counter`].
     pub fn gauge(&self, name: &str, help: &str) -> Gauge {
         let family = self.family(name, help, "gauge");
-        let value = family.series(&[]);
-        Gauge { family, value }
+        let value = family.series(&Labels::new());
+        Gauge {
+            family,
+            labels: Labels::new(),
+            value,
+        }
     }
 
     fn family(&self, name: &str, help: &str, kind: &'static str) -> Arc<Family> {
-        self.inner
+        let name = sanitize(name);
+        let new = || {
+            Arc::new(Family {
+                help: help.replace('\n', " "),
+                kind,
+                series: Mutex::default(),
+            })
+        };
+        // A name can mean one thing only. A clash is a programming mistake:
+        // the metric still works in the code that holds it, but it is not
+        // exported, so the output stays valid.
+        if BUILT_IN
+            .iter()
+            .any(|built_in| name == *built_in || name.starts_with(&format!("{built_in}_")))
+        {
+            tracing::error!(metric = %name, "this name belongs to the built-in request metrics; the custom metric is not exported");
+            return new();
+        }
+        let mut custom = self
+            .inner
             .custom
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .entry(sanitize(name))
-            .or_insert_with(|| {
-                Arc::new(Family {
-                    help: help.replace('\n', " "),
-                    kind,
-                    series: Mutex::default(),
-                })
-            })
-            .clone()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let family = custom.entry(name.clone()).or_insert_with(new).clone();
+        if family.kind != kind {
+            tracing::error!(metric = %name, registered = family.kind, requested = kind, "a metric with this name already exists with another type; the new one is not exported");
+            return new();
+        }
+        family
     }
 
     /// The middleware that records every request. Add it first so it also

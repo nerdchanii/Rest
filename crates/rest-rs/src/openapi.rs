@@ -151,11 +151,20 @@ impl<T: Schema + ?Sized> Schema for Arc<T> {
     }
 }
 
-/// An optional value has the schema of its content; "may be absent" is
-/// expressed by the field not being `required`.
+/// An optional value is its content or `null` (what `None` serializes
+/// to); "may be absent" is expressed by the field not being `required`.
 impl<T: Schema> Schema for Option<T> {
     fn schema(components: &mut Components) -> Value {
-        T::schema(components)
+        let mut inner = T::schema(components);
+        // `"type": ["string", "null"]` where the content has a plain type,
+        // `anyOf` around references and anything else.
+        match inner.get("type").and_then(Value::as_str).map(str::to_owned) {
+            Some(kind) => {
+                inner["type"] = json!([kind, "null"]);
+                inner
+            }
+            None => json!({ "anyOf": [inner, { "type": "null" }] }),
+        }
     }
 }
 
@@ -293,7 +302,7 @@ pub(crate) fn document(info: &Info, operations: &[Operation]) -> Value {
                     "name": parameter.name.trim_start_matches('*'),
                     "in": parameter.location,
                     "required": parameter.required,
-                    "schema": schema,
+                    "schema": not_null(schema),
                 })
             })
             .collect();
@@ -312,7 +321,7 @@ pub(crate) fn document(info: &Info, operations: &[Operation]) -> Value {
                     "name": name,
                     "in": "query",
                     "required": required.contains(&name.as_str()),
-                    "schema": schema,
+                    "schema": not_null(schema.clone()),
                 }));
             }
         }
@@ -436,4 +445,22 @@ pub mod __private {
     }
 
     impl<T: ?Sized> NoSchema for Probe<T> {}
+}
+
+/// A parameter is present or absent, never `null`: undo what `Option`
+/// adds to a schema.
+fn not_null(mut schema: Value) -> Value {
+    let null = json!({ "type": "null" });
+    if let Some(kinds) = schema.get("type").and_then(Value::as_array) {
+        let kinds: Vec<&Value> = kinds.iter().filter(|kind| *kind != "null").collect();
+        if let [only] = kinds[..] {
+            schema["type"] = only.clone();
+        }
+    } else if let Some(options) = schema.get("anyOf").and_then(Value::as_array) {
+        let options: Vec<&Value> = options.iter().filter(|option| **option != null).collect();
+        if let [only] = options[..] {
+            return only.clone();
+        }
+    }
+    schema
 }

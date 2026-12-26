@@ -172,3 +172,40 @@ async fn a_layer_on_a_nested_router_keeps_path_parameters() {
     assert_eq!(res.headers["server"], "rest-rs");
     assert_eq!(res.body_text(), "item 7");
 }
+
+/// A tower layer hands the body back boxed; the stalled-upload timeout
+/// must still apply to it.
+#[tokio::test]
+async fn a_stalled_body_times_out_behind_a_tower_layer_too() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn read(mut req: Request) -> Result<String> {
+        Ok(String::from_utf8_lossy(&req.bytes().await?).into_owned())
+    }
+    let app = Router::new()
+        .middleware(layer(tower::layer::util::Identity::new()))
+        .post("/echo", read)
+        .build()
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(
+        rest_rs_http::Server::new(app)
+            .body_read_timeout(Duration::from_millis(200))
+            .serve(listener, std::future::pending()),
+    );
+
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    // Ten bytes are promised, three arrive.
+    stream
+        .write_all(b"POST /echo HTTP/1.1\r\nhost: x\r\ncontent-length: 10\r\n\r\nabc")
+        .await
+        .unwrap();
+    let mut buffer = vec![0u8; 512];
+    let read = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buffer))
+        .await
+        .expect("the server must not wait forever")
+        .unwrap();
+    let response = String::from_utf8_lossy(&buffer[..read]).into_owned();
+    assert!(response.starts_with("HTTP/1.1 408"), "{response}");
+}

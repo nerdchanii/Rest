@@ -82,6 +82,19 @@ async fn store_failure_is_a_500() {
 - 그 타입을 주입받는 모든 모듈에 적용됩니다.
 - 교체된 타입의 원래 생성자는 실행되지 않습니다.
 
+## 서비스를 직접 테스트
+
+HTTP를 거치지 않고, 앱이 조립한 그대로의 provider를 꺼내 호출할 수 있습니다.
+
+```rust
+let mut app = Application::create::<AppModule>().await?;
+let posts = app.provider::<PostModule, PostService>().await?;
+posts.create(&author, input).await?;
+```
+
+- 첫 번째 타입은 그 provider를 가진 모듈입니다. 없는 모듈을 적으면 컴파일 에러입니다.
+- 트랜잭션 롤백처럼 HTTP 응답만으로 확인하기 어려운 규칙을 테스트할 때 씁니다(`examples/blog/tests/transactions.rs`).
+
 ## 종료 훅까지 테스트
 
 `build()`로 만든 앱은 `on_shutdown` 훅을 실행하지 않습니다. 백그라운드 작업이나 연결을 정리하는지 확인하려면:

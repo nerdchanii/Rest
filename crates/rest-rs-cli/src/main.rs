@@ -65,11 +65,20 @@ fn run(args: &[String], directory: &Path) -> Result<String, String> {
 }
 
 /// How the new project depends on rest-rs.
-fn dependency(options: &[&str]) -> Result<String, String> {
+fn dependency(directory: &Path, options: &[&str]) -> Result<String, String> {
     let quote = |value: &str| format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""));
     match options {
         [] => Ok(format!("\"{}\"", minor_version())),
-        ["--rest-rs-path", path] => Ok(format!("{{ path = {} }}", quote(path))),
+        ["--rest-rs-path", path] => {
+            // Cargo reads a relative path from the new project's folder,
+            // not from where this command runs: write the full path.
+            let full = fs::canonicalize(directory.join(path))
+                .map_err(|e| format!("`--rest-rs-path {path}`: {e}"))?;
+            Ok(format!(
+                "{{ path = {} }}",
+                quote(&full.display().to_string())
+            ))
+        }
         ["--rest-rs-git", url] => Ok(format!("{{ git = {} }}", quote(url))),
         _ => Err(format!(
             "unexpected arguments `{}`; run `rest --help`",
@@ -90,7 +99,7 @@ fn minor_version() -> String {
 
 fn new_project(directory: &Path, raw_name: &str, options: &[&str]) -> Result<String, String> {
     let name = Name::parse(raw_name)?;
-    let dependency = dependency(options)?;
+    let dependency = dependency(directory, options)?;
     // The folder and package keep dashes, as Cargo prefers; the crate name uses underscores.
     let package = name.snake.replace('_', "-");
     let root = directory.join(&package);
@@ -146,7 +155,6 @@ fn generate(directory: &Path, raw_name: &str, kind: Kind) -> Result<String, Stri
     }
     let package = package_name(directory)?;
 
-    let mut written = Vec::new();
     let files: Vec<(PathBuf, &str)> = match kind {
         Kind::Resource => vec![
             (folder.join("mod.rs"), templates::RESOURCE_MOD_RS),
@@ -163,6 +171,14 @@ fn generate(directory: &Path, raw_name: &str, kind: Kind) -> Result<String, Stri
         ],
         Kind::Module => vec![(folder.join("mod.rs"), templates::MODULE_MOD_RS)],
     };
+    // All or nothing: a file in the way is found before anything is written.
+    if let Some((taken, _)) = files.iter().find(|(path, _)| path.exists()) {
+        return Err(format!(
+            "`{}` already exists; nothing was created",
+            taken.strip_prefix(directory).unwrap_or(taken).display()
+        ));
+    }
+    let mut written = Vec::new();
     for (path, template) in files {
         let content =
             templates::render(template, &name).replace("{{package}}", &package.replace('-', "_"));
@@ -351,14 +367,47 @@ mod tests {
 
     #[test]
     fn dependency_forms() {
-        assert_eq!(dependency(&[]).unwrap(), format!("\"{}\"", minor_version()));
+        let here = temp("dependency");
         assert_eq!(
-            dependency(&["--rest-rs-path", "../rest/crates/rest-rs"]).unwrap(),
-            "{ path = \"../rest/crates/rest-rs\" }"
+            dependency(&here, &[]).unwrap(),
+            format!("\"{}\"", minor_version())
         );
         assert_eq!(
-            dependency(&["--rest-rs-git", "https://example.com/r.git"]).unwrap(),
+            dependency(&here, &["--rest-rs-git", "https://example.com/r.git"]).unwrap(),
             "{ git = \"https://example.com/r.git\" }"
         );
+
+        // A relative path is written in full: Cargo would read it from the
+        // new project's folder, one level further down.
+        fs::create_dir_all(here.join("vendor/rest-rs")).unwrap();
+        let written = dependency(&here, &["--rest-rs-path", "vendor/rest-rs"]).unwrap();
+        let full = fs::canonicalize(here.join("vendor/rest-rs")).unwrap();
+        assert_eq!(written, format!("{{ path = \"{}\" }}", full.display()));
+        assert!(dependency(&here, &["--rest-rs-path", "no/such/dir"]).is_err());
+    }
+
+    #[test]
+    fn generate_writes_everything_or_nothing() {
+        let directory = temp("atomic");
+        run(&args("new shop"), &directory).unwrap();
+        let project = directory.join("shop");
+        // A test file with the resource's name is already there.
+        fs::write(project.join("tests/product.rs"), "// mine").unwrap();
+
+        let error = run(&args("g resource product"), &project).unwrap_err();
+        assert!(error.contains("tests/product.rs"), "{error}");
+        assert!(
+            !project.join("src/product").exists(),
+            "nothing half-written"
+        );
+        assert_eq!(
+            fs::read_to_string(project.join("tests/product.rs")).unwrap(),
+            "// mine"
+        );
+
+        // With the file out of the way the same command works.
+        fs::remove_file(project.join("tests/product.rs")).unwrap();
+        run(&args("g resource product"), &project).unwrap();
+        assert!(project.join("src/product/controller.rs").exists());
     }
 }

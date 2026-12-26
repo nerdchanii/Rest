@@ -345,6 +345,21 @@ fn expand_route(
             ));
         }
     }
+    // Parameters the handler reads from the `Request` itself still belong
+    // in the document: every `{name}` in a path must be described.
+    for name in path_params
+        .iter()
+        .filter(|name| !bound_params.contains(name))
+    {
+        doc_parameters.push(quote! {
+            ::rest_rs::openapi::Parameter {
+                name: #name,
+                location: "path",
+                required: true,
+                schema: ::std::option::Option::Some(|_| ::rest_rs::__private::string_schema()),
+            }
+        });
+    }
 
     let doc_response = match &function.sig.output {
         syn::ReturnType::Type(_, ty) => match find_json(ty) {
@@ -369,9 +384,23 @@ fn expand_route(
 
     // `#[status(201)]` replaces the default `200`; a status the handler
     // chose itself, and every error, is left alone.
+    // A handler that returns nothing answers `204`; `#[status]` replaces
+    // that default too.
+    let returns_nothing = match &function.sig.output {
+        syn::ReturnType::Default => true,
+        syn::ReturnType::Type(_, ty) => is_unit(ty),
+    };
+    let replaceable = if returns_nothing {
+        quote!(
+            __res.status == ::rest_rs::StatusCode::OK
+                || __res.status == ::rest_rs::StatusCode::NO_CONTENT
+        )
+    } else {
+        quote!(__res.status == ::rest_rs::StatusCode::OK)
+    };
     let set_status = match status {
         Some(code) => quote! {
-            if __res.status == ::rest_rs::StatusCode::OK {
+            if #replaceable {
                 if let ::std::result::Result::Ok(__status) = ::rest_rs::StatusCode::from_u16(#code) {
                     __res.status = __status;
                 }
@@ -379,7 +408,7 @@ fn expand_route(
         },
         None => quote!(),
     };
-    let doc_status = status.unwrap_or(200);
+    let doc_status = status.unwrap_or(if returns_nothing { 204 } else { 200 });
 
     // Extract the arguments, call the method, turn the output into a response.
     let invoke = quote! {
@@ -569,6 +598,19 @@ fn find_json(ty: &Type) -> Option<&Type> {
         }
         Type::Tuple(tuple) => tuple.elems.iter().find_map(find_json),
         _ => None,
+    }
+}
+
+/// `()` or `Result<(), _>` (under any name ending in `Result`).
+fn is_unit(ty: &Type) -> bool {
+    match ty {
+        Type::Tuple(tuple) => tuple.elems.is_empty(),
+        Type::Path(path) => path.path.segments.last().is_some_and(|segment| {
+            segment.ident.to_string().ends_with("Result")
+                && matches!(&segment.arguments, syn::PathArguments::AngleBracketed(arguments)
+                    if matches!(arguments.args.first(), Some(syn::GenericArgument::Type(first)) if is_unit(first)))
+        }),
+        _ => false,
     }
 }
 

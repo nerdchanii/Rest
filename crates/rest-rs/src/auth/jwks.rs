@@ -117,6 +117,10 @@ impl JwtVerifier {
         }
         let header: Value = serde_json::from_slice(&BASE64.decode(header_part).ok()?).ok()?;
         let algorithm = header.get("alg")?.as_str()?;
+        // `crit` lists extensions the verifier must understand; none are.
+        if header.get("crit").is_some() {
+            return None;
+        }
         let signature = BASE64.decode(signature_part).ok()?;
         let message = &token.as_bytes()[..header_part.len() + 1 + payload_part.len()];
 
@@ -158,7 +162,10 @@ impl JwtVerifier {
         if seconds("exp")?.saturating_add(self.leeway) <= now {
             return None;
         }
-        if seconds("nbf").is_some_and(|not_before| not_before > now.saturating_add(self.leeway)) {
+        // A `nbf` that is there but unreadable is not "no restriction".
+        if claims.get("nbf").is_some_and(|value| !value.is_null())
+            && seconds("nbf")? > now.saturating_add(self.leeway)
+        {
             return None;
         }
         if let Some(issuer) = &self.issuer {
@@ -203,7 +210,13 @@ fn parse(json: &str) -> Result<HashMap<String, Key>> {
                 .and_then(Value::as_str)
                 .and_then(|text| BASE64.decode(text).ok())
         };
+        // A key declared for another algorithm (RS512, PS256, ...) must
+        // not be used for the ones checked here.
+        let declared = jwk.get("alg").and_then(Value::as_str);
+        let fits = |algorithm: &str| declared.is_none_or(|alg| alg == algorithm);
         let key = match jwk.get("kty").and_then(Value::as_str) {
+            Some("RSA") if !fits("RS256") => continue,
+            Some("EC") if !fits("ES256") => continue,
             Some("RSA") => match (part("n"), part("e")) {
                 (Some(n), Some(e)) => Key::Rsa { n, e },
                 _ => continue,

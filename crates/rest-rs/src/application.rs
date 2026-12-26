@@ -11,6 +11,7 @@ use crate::{Container, Module};
 /// A fully wired application: every provider built, every route registered.
 pub struct Application {
     router: Router,
+    container: Container,
     hooks: Vec<LifecycleHook>,
     operations: Vec<crate::openapi::Operation>,
     configure_server: Box<dyn FnOnce(Server) -> Server + Send>,
@@ -95,6 +96,25 @@ impl Application {
         self
     }
 
+    /// The provider `T` of module `N`, as the application wired it: for
+    /// tests that call a service directly instead of going through HTTP.
+    ///
+    /// `N` is the module that lists `T` in its `providers(..)` (or imports
+    /// it); naming a module that does not have `T` is a compile error.
+    ///
+    /// ```ignore
+    /// let mut app = Application::create::<AppModule>().await?;
+    /// let posts = app.provider::<PostModule, PostService>().await?;
+    /// posts.create(&author, input).await?;
+    /// ```
+    pub async fn provider<N, T>(&mut self) -> Result<Arc<T>>
+    where
+        N: crate::Has<T>,
+        T: ?Sized,
+    {
+        N::resolve(&mut self.container).await
+    }
+
     /// The OpenAPI document as JSON, e.g. to write it to a file in a test.
     pub fn openapi_document(&self, info: &crate::openapi::Info) -> serde_json::Value {
         crate::openapi::document(info, &self.operations)
@@ -152,7 +172,7 @@ impl<M: Module> ApplicationBuilder<M> {
     ///     .await?
     ///     .build()?;
     /// ```
-    pub fn override_with<T: ?Sized + 'static>(mut self, instance: Arc<T>) -> Self {
+    pub fn override_with<T: ?Sized + Send + Sync + 'static>(mut self, instance: Arc<T>) -> Self {
         self.container.set_override(instance);
         self
     }
@@ -174,6 +194,7 @@ impl<M: Module> ApplicationBuilder<M> {
         }
         Ok(Application {
             router,
+            container: self.container,
             hooks,
             operations,
             configure_server: Box::new(|server| server),

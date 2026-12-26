@@ -42,10 +42,24 @@ impl SessionStore for RedisSessionStore {
             .arg(self.key(id))
             .arg(data)
             .arg("PX")
-            .arg(u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX).max(1))
+            .arg(crate::millis(ttl))
             .query_async::<()>(&mut self.redis.connection())
             .await
             .map_err(|e| failed("saving the session failed", &e))
+    }
+
+    /// One step (`SET .. XX`): a session ended meanwhile stays ended.
+    async fn replace(&self, id: &str, data: String, ttl: Duration) -> Result<bool> {
+        redis::cmd("SET")
+            .arg(self.key(id))
+            .arg(data)
+            .arg("PX")
+            .arg(crate::millis(ttl))
+            .arg("XX")
+            .query_async::<Option<String>>(&mut self.redis.connection())
+            .await
+            .map(|reply| reply.is_some())
+            .map_err(|e| failed("updating the session failed", &e))
     }
 
     async fn load(&self, id: &str) -> Result<Option<String>> {
