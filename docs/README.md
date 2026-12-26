@@ -20,6 +20,7 @@
 | [WebSocket과 HTTPS](16-websocket-tls.md) | 양방향 통신, TLS 직접 처리 |
 | [인증](17-auth.md) | JWT, 세션, 요청별 값(`#[from]`, `#[extract]`) |
 | [데이터베이스](18-database.md) | sqlx 연결 풀 주입, `#[transactional]` |
-| [OpenAPI와 tower](19-openapi-tower.md) | API 문서 자동 생성, tower 레이어 사용 |
+| [OpenAPI와 tower](19-openapi-tower.md) | API 문서 자동 생성, Swagger UI, tower 레이어 사용 |
+| [생태계](20-ecosystem.md) | `rest` CLI, Redis 연동(세션·요청 수 제한·락) |
 
 에이전트가 코드를 작성할 때 지킬 규칙은 저장소 루트의 [`AGENTS.md`](../AGENTS.md)에 있습니다.

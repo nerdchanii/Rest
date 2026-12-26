@@ -22,6 +22,15 @@ cargo fmt --all
 
 ## 새 기능을 추가하는 순서
 
+`rest` CLI가 있으면 한 줄로 끝납니다(설치: `cargo install --git https://github.com/nerdchanii/rest rest-rs-cli`).
+
+```bash
+rest generate resource product
+```
+
+- 모듈·컨트롤러·서비스·DTO·테스트가 생성되고 루트 모듈에 연결됩니다. 생성 직후 `cargo test`가 통과합니다.
+- CLI 없이 직접 만들 때는 아래 순서를 따릅니다.
+
 1. `src/<기능>/` 폴더를 만든다: `mod.rs`, `controller.rs`, `service.rs`, `repository.rs`, `dto.rs`
 2. `dto.rs`: 요청/응답 타입. 입력 타입에는 `#[derive(Deserialize, Validate)]`와 규칙.
 3. `repository.rs`: `#[async_trait] pub trait XRepository: Send + Sync` 와 구현.
@@ -78,3 +87,6 @@ cargo fmt --all
 - 매크로가 생성하는 코드는 `::rest_rs::` 절대 경로를 쓴다.
 - 새 기능에는 `crates/rest-rs/tests/` 또는 `crates/rest-rs-http/tests/`에 테스트를 추가한다.
 - 에러 메시지는 "무엇이 문제인지"와 "어떻게 고치는지"를 함께 적는다.
+- 버그를 고칠 때는 고치기 전에 실패하는 테스트를 먼저 추가한다(`tests/regressions.rs` 참고).
+- 사용자에게 보이는 변경은 `CHANGELOG.md`에 한 줄 적는다.
+- `crates/rest-rs-cli`의 템플릿을 바꾸면 `tests/generated_project.rs`가 생성된 프로젝트를 실제로 빌드·테스트한다.

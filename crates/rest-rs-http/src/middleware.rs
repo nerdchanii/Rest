@@ -364,6 +364,22 @@ impl RateLimit {
     }
 }
 
+impl RateLimit {
+    /// The limit, the window and the function that names the client, for
+    /// rate limiters that keep their counts elsewhere (such as
+    /// `rest-rs-redis`).
+    #[allow(clippy::type_complexity)]
+    pub fn into_parts(
+        self,
+    ) -> (
+        u32,
+        Duration,
+        Arc<dyn Fn(&Request) -> Option<String> + Send + Sync>,
+    ) {
+        (self.max, self.window, self.key)
+    }
+}
+
 /// One bucket per IPv4 address, and per IPv6 `/64`: a single IPv6 customer
 /// usually controls a whole `/64` and could otherwise use a new address
 /// for every request.

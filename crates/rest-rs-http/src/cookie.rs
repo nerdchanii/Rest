@@ -78,6 +78,16 @@ impl Cookie {
         }
     }
 
+    /// The cookie's name.
+    pub fn name(&self) -> &str {
+        self.name
+    }
+
+    /// The cookie's value, as given (not yet encoded for the header).
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+
     /// A cookie that tells the browser to delete `name`. `path` and `domain`
     /// must match the ones the cookie was set with.
     pub fn removal(name: &'static str) -> Self {

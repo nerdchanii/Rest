@@ -1,0 +1,31 @@
+name: Release
+
+# Publishes every crate to crates.io when a version tag is pushed:
+#
+#   git tag v0.1.0 && git push origin v0.1.0
+#
+# Needs a repository secret named CARGO_REGISTRY_TOKEN (a crates.io API
+# token with the "publish-new" and "publish-update" scopes).
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: The tag must match the workspace version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | python3 -c "import json,sys; print(next(p['version'] for p in json.load(sys.stdin)['packages'] if p['name']=='rest-rs'))")
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME does not match version $version"; exit 1; }
+      - name: Test
+        run: cargo test --workspace --all-features
+      - name: Publish, dependencies first
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          for crate in rest-rs-http rest-rs-macros rest-rs rest-rs-redis rest-rs-cli; do
+            cargo publish -p "$crate"
+          done

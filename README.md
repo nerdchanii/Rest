@@ -183,6 +183,26 @@ error[E0277]: `Db` is not available in module `UserModule`
 | 로깅 | `tracing` | 구조화 로그 |
 | 매크로 | `syn`, `quote` | 표준 |
 
+## 생태계
+
+| 크레이트 | 내용 |
+|---|---|
+| `rest-rs-http` | HTTP 코어. 단독으로도 쓸 수 있음 |
+| `rest-rs` | 프레임워크 본체 |
+| `rest-rs-cli` | `rest new`, `rest generate resource` — 프로젝트와 기능 코드 생성 |
+| `rest-rs-redis` | Redis: 인스턴스 간 세션 공유, 요청 수 제한, 락 |
+
+```bash
+cargo install --git https://github.com/nerdchanii/rest rest-rs-cli
+```
+
+```bash
+rest new shop --rest-rs-git https://github.com/nerdchanii/rest
+```
+
+- 자세한 내용: [생태계 문서](docs/20-ecosystem.md)
+- 기여 방법: [CONTRIBUTING.md](CONTRIBUTING.md), 변경 내역: [CHANGELOG.md](CHANGELOG.md), 보안 제보: [SECURITY.md](SECURITY.md)
+
 ## 선택 기능 (feature)
 
 기본 설치에는 들어가지 않습니다. 필요한 것만 켭니다.
@@ -194,6 +214,7 @@ rest-rs = { version = "0.1", features = ["auth", "sqlx", "ws"] }
 | feature | 내용 | 문서 |
 |---|---|---|
 | `auth` | JWT(HS256), 서버 측 세션 | [인증](docs/17-auth.md) |
+| `jwks` | 외부 인증 서버 토큰 검증(RS256, ES256) | [인증](docs/17-auth.md) |
 | `sqlx` | DB 연결 풀 주입, `#[transactional]` | [데이터베이스](docs/18-database.md) |
 | `ws` | WebSocket | [WebSocket과 HTTPS](docs/16-websocket-tls.md) |
 | `tls` | HTTPS 직접 처리 | [WebSocket과 HTTPS](docs/16-websocket-tls.md) |
@@ -202,9 +223,9 @@ rest-rs = { version = "0.1", features = ["auth", "sqlx", "ws"] }
 ## 아직 없는 것
 
 - 요청마다 새 인스턴스가 만들어지는 provider (요청별 값은 `#[from]`, `#[extract]`로 받습니다)
-- 비대칭 키 JWT(`RS256`)와 JWKS, Redis 세션 저장소 구현체
-- cron 표현식 스케줄, 여러 인스턴스 간 작업·요청 수 제한 조정
-- 직접 정의하는 메트릭, 분산 추적 연동
+- JWKS 자동 다운로드, 비대칭 키 토큰 발급
+- 직접 정의하는 히스토그램, 분산 추적 연동
+- CLI의 가드·리포지토리 생성기, 문서 사이트
 - 인증서 자동 갱신, mTLS
-- OpenAPI의 상태 코드별 응답, Swagger UI 화면
+- OpenAPI의 에러 상태 코드별 응답
 - crates.io 게시

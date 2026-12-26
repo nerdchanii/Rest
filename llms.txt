@@ -1,0 +1,34 @@
+# Rest.rs
+
+> A Rust backend framework in two layers: `rest-rs-http` (a small HTTP core, like Express/Fastify) and `rest-rs` (modules, compile-time checked dependency injection, controllers and AOP on top, like NestJS). The compiler checks the wiring; error messages say which attribute to add.
+
+Start with AGENTS.md: it has the rules and the patterns for writing code with this framework.
+
+## For writing code
+
+- [AGENTS.md](AGENTS.md): rules, handler argument table, common errors and their fixes
+- [examples/todo](examples/todo): a complete application laid out the recommended way
+- `rest new <name>` and `rest generate resource <name>` (crate `rest-rs-cli`) create working code to start from
+
+## Guide (Korean)
+
+- [Getting started](docs/01-getting-started.md)
+- [Architecture](docs/02-architecture.md)
+- [Dependency injection](docs/03-dependency-injection.md)
+- [Controllers](docs/04-controllers.md)
+- [AOP: guards, interceptors, aspects](docs/05-aop.md)
+- [Validation](docs/06-validation.md)
+- [Errors](docs/07-errors.md)
+- [Configuration](docs/08-configuration.md)
+- [Testing](docs/09-testing.md)
+- [HTTP core](docs/10-http-core.md)
+- [Streaming and SSE](docs/11-streaming.md)
+- [Concurrency](docs/12-concurrency.md)
+- [Cookies, static files, security headers, rate limiting](docs/13-web-essentials.md)
+- [Uploads](docs/14-uploads.md)
+- [Health, metrics, scheduled jobs](docs/15-operations.md)
+- [WebSocket and HTTPS](docs/16-websocket-tls.md)
+- [Authentication](docs/17-auth.md)
+- [Database and transactions](docs/18-database.md)
+- [OpenAPI and tower](docs/19-openapi-tower.md)
+- [Ecosystem: CLI and Redis](docs/20-ecosystem.md)

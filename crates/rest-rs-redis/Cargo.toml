@@ -1,0 +1,22 @@
+[package]
+name = "rest-rs-redis"
+description = "Redis for Rest.rs: shared sessions, rate limiting across instances, and locks for scheduled jobs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+
+[dependencies]
+redis = { version = "1", default-features = false, features = ["tokio-comp", "connection-manager", "script"] }
+rest-rs = { workspace = true, features = ["auth"] }
+tokio.workspace = true
+tracing.workspace = true
+getrandom.workspace = true
+
+[dev-dependencies]
+serde.workspace = true
+tokio = { workspace = true, features = ["process", "test-util"] }

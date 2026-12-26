@@ -1,0 +1,18 @@
+[package]
+name = "rest-rs-cli"
+description = "The `rest` command: create Rest.rs projects and generate modules, controllers and services."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["cli", "web", "framework", "scaffold", "generator"]
+categories = ["command-line-utilities", "web-programming::http-server"]
+readme = "README.md"
+
+[[bin]]
+name = "rest"
+path = "src/main.rs"
+
+# No dependencies: installing the tool stays quick.
+[dependencies]
