@@ -599,3 +599,57 @@ async fn redirects_and_bodies_with_awkward_input() {
     assert_eq!(res.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
     assert!(res.body_text().contains("content-encoding"));
 }
+
+mod tracing_context {
+    use rest_rs_http::middleware::trace_context;
+    use rest_rs_http::trace::{self, TraceContext};
+    use rest_rs_http::{Method, Request, Router};
+
+    #[tokio::test]
+    async fn a_request_joins_its_callers_trace_or_starts_one() {
+        let app = Router::new()
+            .middleware(trace_context)
+            .get("/", |req: Request| async move {
+                let current = trace::current().unwrap();
+                // The extension and the ambient context agree.
+                assert_eq!(req.extension::<TraceContext>(), Some(&current));
+                // It follows the request across awaits and into scoped tasks.
+                tokio::task::yield_now().await;
+                let inside = tokio::spawn(trace::scope(current, async { trace::current() }))
+                    .await
+                    .unwrap();
+                assert_eq!(inside, Some(current));
+                // A bare spawned task does not inherit it.
+                assert_eq!(
+                    tokio::spawn(async { trace::current() }).await.unwrap(),
+                    None
+                );
+                current.header()
+            })
+            .build()
+            .unwrap();
+
+        let caller = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00";
+        let mut req = Request::new(Method::GET, "/");
+        req.headers.insert("traceparent", caller.parse().unwrap());
+        let seen = app.handle(req).await.body_text();
+        assert!(seen.starts_with("00-4bf92f3577b34da6a3ce929d0e0e4736-"));
+        assert!(
+            seen.ends_with("-00"),
+            "the caller's sampling decision is kept"
+        );
+        assert_ne!(seen, caller);
+
+        // Rubbish from the client starts a fresh trace instead of failing.
+        for header in [None, Some("garbage"), Some("00-0-0-00")] {
+            let mut req = Request::new(Method::GET, "/");
+            if let Some(header) = header {
+                req.headers.insert("traceparent", header.parse().unwrap());
+            }
+            let seen = app.handle(req).await.body_text();
+            assert!(TraceContext::parse(&seen).is_some(), "{seen}");
+            assert!(!seen.contains("4bf92f3577b34da6a3ce929d0e0e4736"));
+        }
+        assert_eq!(trace::current(), None);
+    }
+}

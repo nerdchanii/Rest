@@ -171,10 +171,21 @@ pub struct Request {
     route: Option<Arc<str>>,
 }
 
-/// Filled in with the matched route pattern, for middleware that needs it
-/// after the request has moved on (metrics).
+/// Tells a middleware which route matched, after it has passed the request
+/// on: see [`Request::watch_route`].
 #[derive(Clone, Default)]
-pub(crate) struct RouteSlot(pub(crate) Arc<Mutex<Option<Arc<str>>>>);
+pub struct MatchedRoute(Arc<Mutex<Option<Arc<str>>>>);
+
+impl MatchedRoute {
+    /// The pattern of the route that matched, e.g. `/todos/{id}`. `None`
+    /// until routing has happened, and when no route matched.
+    pub fn get(&self) -> Option<Arc<str>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
 
 impl Request {
     /// Build a request by hand. Mostly useful in tests with [`crate::App::handle`].
@@ -458,6 +469,19 @@ impl Request {
             .map_err(|e| Error::bad_request(format!("invalid form body: {e}")))
     }
 
+    /// For middleware that labels its output by route (metrics, tracing):
+    /// a handle that will hold the matched route's pattern once the
+    /// request has been routed. Call it before `next.run(req)` and read it
+    /// afterwards.
+    pub fn watch_route(&mut self) -> MatchedRoute {
+        if let Some(watched) = self.extension::<MatchedRoute>() {
+            return watched.clone();
+        }
+        let watched = MatchedRoute::default();
+        self.insert(watched.clone());
+        watched
+    }
+
     /// Attach request-scoped data (e.g. the authenticated user) for later handlers.
     pub fn insert<T: Clone + Send + Sync + 'static>(&mut self, value: T) {
         self.extensions.insert(value);
@@ -564,8 +588,8 @@ impl Request {
     }
 
     pub(crate) fn set_route(&mut self, pattern: Arc<str>, params: Vec<(Box<str>, Box<str>)>) {
-        if let Some(slot) = self.extension::<RouteSlot>() {
-            *slot
+        if let Some(watched) = self.extension::<MatchedRoute>() {
+            *watched
                 .0
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(pattern.clone());

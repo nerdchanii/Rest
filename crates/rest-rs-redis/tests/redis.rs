@@ -278,3 +278,49 @@ async fn a_lock_is_held_by_one_holder_at_a_time() {
         .is_none());
     current.release().await;
 }
+
+#[tokio::test]
+async fn cached_values_are_shared_between_instances_and_expire() {
+    use rest_rs::cache::Cache;
+    use rest_rs_redis::RedisCache;
+
+    let Some(server) = server().await else { return };
+    let prefix = unique("cache");
+    let instance = |redis: Redis| Cache::new(Arc::new(RedisCache::new(redis).prefix(&prefix)));
+    let one = instance(Redis::connect(&server.url).await.unwrap());
+    let two = instance(Redis::connect(&server.url).await.unwrap());
+
+    let login = Login { user: "ada".into() };
+    one.set("who", &login, Duration::from_secs(30))
+        .await
+        .unwrap();
+    assert_eq!(two.get::<Login>("who").await.unwrap(), Some(login));
+
+    // Loaded on one instance, found by the other.
+    let loaded = one
+        .get_or_load("n", Duration::from_secs(30), || async {
+            Ok::<_, rest_rs::Error>(7u32)
+        })
+        .await
+        .unwrap();
+    let found = two
+        .get_or_load("n", Duration::from_secs(30), || async {
+            Err::<u32, _>(rest_rs::Error::internal("must not load again"))
+        })
+        .await
+        .unwrap();
+    assert_eq!((loaded, found), (7, 7));
+
+    // Deleted on one, gone for both.
+    two.delete("who").await.unwrap();
+    assert_eq!(one.get::<Login>("who").await.unwrap(), None);
+
+    one.set("brief", &1u8, Duration::from_millis(80))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(two.get::<u8>("brief").await.unwrap(), None);
+    // The longest time there is does not overflow.
+    one.set("forever", &1u8, Duration::MAX).await.unwrap();
+    assert_eq!(two.get::<u8>("forever").await.unwrap(), Some(1));
+}

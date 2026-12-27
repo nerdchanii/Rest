@@ -1950,3 +1950,146 @@ mod shipping {
         );
     }
 }
+
+mod caching {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use rest_rs::cache::{Cache, CacheStore, MemoryCache};
+    use rest_rs::prelude::*;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    struct Product {
+        id: u64,
+        name: String,
+    }
+
+    #[injectable]
+    struct Catalogue {
+        cache: Arc<Cache>,
+    }
+
+    static LOADS: AtomicU32 = AtomicU32::new(0);
+
+    impl Catalogue {
+        async fn find(&self, id: u64) -> Result<Product> {
+            self.cache
+                .get_or_load(
+                    &format!("product:{id}"),
+                    Duration::from_secs(60),
+                    || async move {
+                        LOADS.fetch_add(1, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        if id == 0 {
+                            return Err(Error::not_found("no such product"));
+                        }
+                        Ok(Product {
+                            id,
+                            name: format!("product {id}"),
+                        })
+                    },
+                )
+                .await
+        }
+    }
+
+    #[module(providers(Cache, Catalogue), binds(dyn CacheStore => MemoryCache))]
+    struct CatalogueModule;
+
+    #[tokio::test]
+    async fn values_are_loaded_once_and_errors_are_not_cached() {
+        let mut app = Application::create::<CatalogueModule>().await.unwrap();
+        let catalogue = app.provider::<CatalogueModule, Catalogue>().await.unwrap();
+
+        // Twenty requests miss together: one of them loads.
+        let before = LOADS.load(Ordering::SeqCst);
+        let all = futures_util::future::join_all((0..20).map(|_| catalogue.find(7))).await;
+        assert!(all
+            .iter()
+            .all(|found| found.as_ref().unwrap().name == "product 7"));
+        assert_eq!(LOADS.load(Ordering::SeqCst), before + 1);
+        catalogue.find(7).await.unwrap();
+        assert_eq!(LOADS.load(Ordering::SeqCst), before + 1);
+
+        // A failure is returned, and tried again next time.
+        assert_eq!(
+            catalogue.find(0).await.unwrap_err().status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            catalogue.find(0).await.unwrap_err().status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(LOADS.load(Ordering::SeqCst), before + 3);
+
+        // Deleting sends the next request back to the source.
+        catalogue.cache.delete("product:7").await.unwrap();
+        catalogue.find(7).await.unwrap();
+        assert_eq!(LOADS.load(Ordering::SeqCst), before + 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn values_expire_and_the_memory_store_stays_bounded() {
+        let cache = Cache::new(Arc::new(MemoryCache::with_max_entries(100)));
+        cache
+            .set("a", &1u32, Duration::from_secs(10))
+            .await
+            .unwrap();
+        assert_eq!(cache.get::<u32>("a").await.unwrap(), Some(1));
+        // A value of another shape is a miss, not an error.
+        assert_eq!(cache.get::<Vec<String>>("a").await.unwrap(), None);
+        tokio::time::advance(Duration::from_secs(11)).await;
+        assert_eq!(cache.get::<u32>("a").await.unwrap(), None);
+
+        let store = MemoryCache::with_max_entries(100);
+        for i in 0..1000u64 {
+            store
+                .set(&format!("k{i}"), "v".into(), Duration::from_secs(i + 1))
+                .await
+                .unwrap();
+        }
+        let mut kept = 0;
+        for i in 0..1000 {
+            kept += usize::from(store.get(&format!("k{i}")).await.unwrap().is_some());
+        }
+        assert!(kept <= 100, "{kept}");
+        // The newest (latest to expire) survive.
+        assert!(store.get("k999").await.unwrap().is_some());
+        // Never-expiring values do not overflow.
+        store
+            .set("forever", "v".into(), Duration::MAX)
+            .await
+            .unwrap();
+        assert!(store.get("forever").await.unwrap().is_some());
+    }
+
+    /// A store that is down: the cache steps aside.
+    struct Down;
+
+    #[async_trait]
+    impl CacheStore for Down {
+        async fn get(&self, _: &str) -> Result<Option<String>> {
+            Err(Error::internal("redis is down"))
+        }
+        async fn set(&self, _: &str, _: String, _: Duration) -> Result<()> {
+            Err(Error::internal("redis is down"))
+        }
+        async fn delete(&self, _: &str) -> Result<()> {
+            Err(Error::internal("redis is down"))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failing_store_does_not_fail_the_request() {
+        let cache = Cache::new(Arc::new(Down));
+        let value = cache
+            .get_or_load("k", Duration::from_secs(1), || async {
+                Ok::<_, Error>(42u32)
+            })
+            .await
+            .unwrap();
+        assert_eq!(value, 42);
+    }
+}

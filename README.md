@@ -87,7 +87,7 @@ cargo test --workspace
 
 ## 문서
 
-- **[가이드](docs/README.md)**: 시작하기, 아키텍처, DI, 컨트롤러, AOP, 검증, 에러, 설정, 테스트, 코어, 스트리밍, 동시성, 쿠키·파일·보안, 업로드, 운영, WebSocket·HTTPS, 인증, 데이터베이스, OpenAPI
+- **[가이드](docs/README.md)**: 시작하기, 아키텍처, DI, 컨트롤러, AOP, 검증, 에러, 설정, 테스트, 코어, 스트리밍, 동시성, 쿠키·파일·보안, 업로드, 운영, WebSocket·HTTPS, 인증, 데이터베이스, OpenAPI, HTTP 클라이언트, 분산 추적, 캐시
 - **[AGENTS.md](AGENTS.md)**: 에이전트(와 사람)가 코드를 쓸 때 지킬 규칙
 
 ## 기능
@@ -196,7 +196,9 @@ error[E0277]: `Db` is not available in module `UserModule`
 | `rest-rs-http` | HTTP 코어. 단독으로도 쓸 수 있음 |
 | `rest-rs` | 프레임워크 본체 |
 | `rest-rs-cli` | `rest new`, `rest generate resource` — 프로젝트와 기능 코드 생성 |
-| `rest-rs-redis` | Redis: 인스턴스 간 세션 공유, 요청 수 제한, 락 |
+| `rest-rs-redis` | Redis: 인스턴스 간 세션 공유, 요청 수 제한, 락, 캐시 |
+| `rest-rs-client` | 다른 서비스를 부르는 HTTP 클라이언트: 기본 제한 시간, 추적 전달, 인증 서버 키(JWKS) 자동 갱신 |
+| `rest-rs-otel` | OpenTelemetry: 요청별 스팬을 Jaeger·Tempo·Datadog 등으로 전송 |
 
 ```bash
 cargo install --git https://github.com/nerdchanii/rest rest-rs-cli
@@ -229,8 +231,8 @@ rest-rs = { git = "https://github.com/nerdchanii/Rest", features = ["auth", "sql
 ## 아직 없는 것
 
 - 요청마다 새 인스턴스가 만들어지는 provider (요청별 값은 `#[from]`, `#[extract]`로 받습니다)
-- JWKS 자동 다운로드, 비대칭 키 토큰 발급
-- 분산 추적 연동
+- 비대칭 키 토큰 발급
+- 메트릭·로그의 OTLP 전송, `#[cached]` 애트리뷰트, 메시지 큐 연동
 - CLI의 가드·리포지토리 생성기, 문서 사이트
 - 인증서 자동 갱신, mTLS
 - 모든 라우트에 적용되는 전역 가드 (미들웨어로 대신합니다)

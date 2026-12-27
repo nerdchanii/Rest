@@ -29,6 +29,7 @@
 //! pub struct AuthModule;
 //! ```
 
+mod cache;
 mod lock;
 mod rate_limit;
 mod session;
@@ -36,6 +37,7 @@ mod session;
 use redis::aio::ConnectionManager;
 use rest_rs::{Container, Error, Has, Injectable, Result};
 
+pub use cache::RedisCache;
 pub use lock::{Lock, RedisLock};
 pub use rate_limit::rate_limit;
 pub use session::RedisSessionStore;

@@ -41,13 +41,14 @@ pub mod stream;
 pub mod tls;
 #[cfg(feature = "tower")]
 pub mod tower;
+pub mod trace;
 #[cfg(feature = "ws")]
 pub mod ws;
 
 pub use blocking::{blocking, try_blocking};
 pub use cookie::{Cookie, SameSite};
 pub use error::{Error, Result};
-pub use request::Request;
+pub use request::{MatchedRoute, Request};
 pub use response::{IntoResponse, Json, Response};
 pub use router::{App, Next, Router};
 pub use server::{serve, serve_with_shutdown, Server};

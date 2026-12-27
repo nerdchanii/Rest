@@ -1,11 +1,26 @@
-# 생태계: CLI와 Redis 연동
+# 생태계
 
 프레임워크 본체 밖에서 같이 쓰는 도구입니다.
 
 | 크레이트 | 내용 |
 |---|---|
 | `rest-rs-cli` | `rest` 명령. 프로젝트 생성, 기능(모듈·컨트롤러·서비스) 생성 |
-| `rest-rs-redis` | 여러 인스턴스가 공유하는 세션, 요청 수 제한, 락 |
+| `rest-rs-redis` | 여러 인스턴스가 공유하는 세션, 요청 수 제한, 락, 캐시 |
+| `rest-rs-client` | 다른 서비스를 부르는 HTTP 클라이언트, 인증 서버 키 자동 갱신 → [문서](21-http-client.md) |
+| `rest-rs-otel` | OpenTelemetry 추적 내보내기 → [문서](22-opentelemetry.md) |
+
+### 무엇을 붙일 때 무엇을 쓰나
+
+| 붙일 것 | 방법 |
+|---|---|
+| PostgreSQL, MySQL, SQLite | `sqlx` 기능 → [데이터베이스](18-database.md) |
+| Redis | `rest-rs-redis` (아래) |
+| 다른 HTTP API | `rest-rs-client` |
+| Auth0, Cognito, Keycloak, Google 로그인 | `jwks` 기능 + `RemoteJwks` → [인증](17-auth.md) |
+| Jaeger, Tempo, Datadog, Honeycomb | `rest-rs-otel` |
+| Prometheus, Grafana | 내장 `/metrics` → [운영](15-operations.md) |
+| tower 미들웨어 | `tower` 기능 → [OpenAPI와 tower](19-openapi-tower.md) |
+| 그 외(S3, Kafka, 메일 등) | 해당 크레이트의 클라이언트를 provider로 감쌉니다 (아래 "직접 연동 만들기") |
 
 ## CLI: `rest`
 
@@ -123,6 +138,20 @@ pub struct AuthModule;
 - 모든 인스턴스가 같은 세션을 봅니다. 재시작해도 로그인이 유지됩니다.
 - 만료된 세션은 Redis가 지웁니다.
 
+### 캐시 공유
+
+```rust
+#[module(
+    imports(RedisModule::{Redis}),
+    providers(Cache),
+    binds(dyn CacheStore => RedisCache),
+    exports(Cache),
+)]
+pub struct CacheModule;
+```
+
+- 사용법은 [캐시](23-caching.md)와 같습니다. 저장소만 Redis로 바뀝니다.
+
 ### 요청 수 제한 공유
 
 ```rust
@@ -156,3 +185,50 @@ lock.release().await;
 - 테스트는 Redis 단일 서버로 했습니다. 클러스터와 Sentinel은 확인하지 않았습니다.
 - TLS(`rediss://`)는 여러분의 `Cargo.toml`에서 `redis` 크레이트의 TLS 기능을 켜야 합니다.
 - 캐시 추상화와 pub/sub 헬퍼는 없습니다. `redis.connection()`으로 직접 씁니다.
+
+## 직접 연동 만들기
+
+외부 서비스의 클라이언트는 provider 하나로 감싸면 됩니다. 패턴은 항상 같습니다.
+
+```rust
+// 1. 설정이 어디서 오는지: 트레이트
+pub trait MailSettings: Send + Sync + 'static {
+    fn api_key(&self) -> String;
+}
+
+// 2. 클라이언트를 감싼 provider
+pub struct Mailer {
+    client: some_mail_crate::Client,
+}
+
+impl<M: Has<dyn MailSettings>> Injectable<M> for Mailer {
+    async fn build(container: &mut Container) -> Result<Self> {
+        let settings = M::resolve(container).await?;
+        Ok(Self { client: some_mail_crate::Client::new(&settings.api_key()) })
+    }
+}
+
+// 3. 쓰는 쪽
+#[module(
+    imports(ConfigModule::{AppConfig}),
+    providers(Mailer),
+    binds(dyn MailSettings => AppConfig),
+    exports(Mailer),
+)]
+pub struct MailModule;
+```
+
+- **부팅 때 연결을 확인합니다.** `build`가 `Err`를 돌려주면 앱이 시작되지 않습니다.
+- **에러는 `Error::internal(..)`로 바꿉니다.** 원인은 로그에만 남고 클라이언트에는 `500`만 갑니다. 연결 주소에는 비밀번호가 들어 있을 수 있으니 에러 메시지에 넣지 않습니다.
+- **정리가 필요하면 `Lifecycle`을 구현합니다.** `on_shutdown`에서 연결을 닫습니다([의존성 주입](03-dependency-injection.md)).
+- **서비스는 트레이트에 의존하게 합니다.** 테스트에서 `override_with`로 가짜를 넣을 수 있습니다.
+- **프레임워크가 정의한 확장점**을 구현하면 내장 기능에 바로 꽂힙니다.
+
+| 트레이트 | 구현하면 |
+|---|---|
+| `auth::SessionStore` | 세션을 다른 저장소에 |
+| `cache::CacheStore` | 캐시를 다른 저장소에 (Memcached, DynamoDB 등) |
+| `Aspect` | 메서드 앞뒤에 끼어드는 공통 동작 |
+| `Guard`, `Interceptor` | 라우트 단위 검사·가공 |
+
+- 미들웨어에서 라우트 패턴이 필요하면 `req.watch_route()`를 씁니다(메트릭·추적용).

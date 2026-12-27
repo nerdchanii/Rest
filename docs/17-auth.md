@@ -79,8 +79,8 @@ let claims: Claims = verifier.verify(token)?;   // 실패하면 401
 | `iss`, `aud` | 설정했을 때만 검사 |
 
 - **`issuer`와 `audience`를 둘 다 설정하세요.** 안 하면 같은 인증 서버가 다른 앱용으로 발급한 토큰도 통과합니다.
-- 이 타입은 네트워크 요청을 하지 않습니다. JWKS는 직접 받아서 넘깁니다(HTTP 클라이언트는 `reqwest` 등).
-- 인증 서버가 키를 바꾸면 `verifier.replace_keys(&new_json)?`로 교체합니다. 예약 작업으로 주기적으로 받아 오면 됩니다. 실패하면 기존 키가 유지됩니다.
+- 이 타입은 네트워크 요청을 하지 않습니다. JWKS를 받아 오고 주기적으로 갱신하는 일은 `rest-rs-client`의 `RemoteJwks`가 합니다([HTTP 클라이언트](21-http-client.md)).
+- 직접 받을 때: 인증 서버가 키를 바꾸면 `verifier.replace_keys(&new_json)?`로 교체합니다. 실패하면 기존 키가 유지됩니다.
 - 서버 시계가 조금 다르면 `leeway_seconds(30)`으로 여유를 줍니다.
 - 서명(발급)은 지원하지 않습니다. 직접 발급하는 토큰은 `Jwt`(HS256)를 씁니다.
 
@@ -88,7 +88,6 @@ let claims: Claims = verifier.verify(token)?;   // 실패하면 401
 
 - `Jwt`(HS256)의 `iss`, `aud` 자동 검사. 클레임 구조체에 넣고 직접 비교합니다.
 - 리프레시 토큰
-- JWKS 자동 다운로드
 
 ## 요청별 값: `#[from]`과 `#[extract]`
 

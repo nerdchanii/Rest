@@ -110,6 +110,20 @@ rest generate resource product
 | 서비스 메서드를 감쌈 (추적, 감사) | 애스펙트 `#[around(..)]` |
 | 일시적 오류에 다시 시도 | `#[retry(times = N, when = f)]` |
 
+## 외부 서비스를 붙일 때
+
+| 붙일 것 | 쓸 것 |
+|---|---|
+| 다른 HTTP API 호출 | `rest-rs-client`의 `HttpClient`를 주입받는다. `reqwest`를 직접 만들지 않는다(제한 시간·추적 전달이 빠진다) |
+| 느린 조회 결과 보관 | `Arc<Cache>`의 `get_or_load`. 키에 사용자·리소스 id를 넣는다 |
+| Redis | `rest-rs-redis` (세션, 요청 수 제한, 락, 캐시) |
+| 외부 인증 서버 토큰 | `JwtVerifier` + `RemoteJwks` |
+| 추적 | `telemetry.middleware()` 또는 `trace_context` 중 하나만. 작업 구간은 `rest_rs_otel::span(..)` |
+| 그 외 | 클라이언트를 provider로 감싸고 트레이트 뒤에 둔다(`docs/20-ecosystem.md`의 "직접 연동 만들기") |
+
+- 외부 호출의 실패는 `?`로 올린다. `502`/`504`로 바뀌고 원인은 로그에만 남는다.
+- 상대 서비스의 에러 본문을 클라이언트에게 그대로 돌려주지 않는다.
+
 ## 이 저장소 자체를 수정할 때
 
 - 공개 API를 바꾸면 `docs/`와 해당 rustdoc을 함께 고친다.

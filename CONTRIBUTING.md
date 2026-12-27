@@ -22,7 +22,9 @@ cargo test --workspace --all-features
 | `crates/rest-rs-http` | The HTTP core: router, request/response, middleware, server. No macros, no DI |
 | `crates/rest-rs-macros` | The attribute and derive macros |
 | `crates/rest-rs` | The framework: modules, DI, controllers, AOP, validation, OpenAPI |
-| `crates/rest-rs-redis` | Redis: sessions, rate limiting, locks |
+| `crates/rest-rs-redis` | Redis: sessions, rate limiting, locks, cache |
+| `crates/rest-rs-client` | HTTP client for calling other services; JWKS download |
+| `crates/rest-rs-otel` | OpenTelemetry trace export |
 | `crates/rest-rs-cli` | The `rest` command |
 | `examples/` | Applications that double as tests |
 | `docs/` | The guide (Korean) |

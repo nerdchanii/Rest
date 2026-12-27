@@ -17,6 +17,8 @@ allow = [
     "Zlib",
     "BSL-1.0",
     "OpenSSL",
+    # The root certificates the HTTP client trusts (data, permissive).
+    "CDLA-Permissive-2.0",
 ]
 
 [licenses.private]

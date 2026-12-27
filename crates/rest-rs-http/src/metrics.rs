@@ -30,7 +30,7 @@ use std::time::Instant;
 
 use http::{header, HeaderValue};
 
-use crate::request::{Request, RouteSlot};
+use crate::request::Request;
 use crate::response::Response;
 use crate::router::Next;
 use crate::BoxFuture;
@@ -440,8 +440,7 @@ impl Metrics {
         move |mut req, next| {
             let inner = inner.clone();
             Box::pin(async move {
-                let slot = RouteSlot::default();
-                req.insert(slot.clone());
+                let watched = req.watch_route();
                 // Clients can send any method name: keep the label set bounded.
                 let method = match req.method.as_str() {
                     known @ ("GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS") => {
@@ -458,12 +457,7 @@ impl Metrics {
 
                 let elapsed = started.elapsed().as_secs_f64();
                 drop(in_flight);
-                let route = slot
-                    .0
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .clone()
-                    .unwrap_or_else(|| Arc::from("unmatched"));
+                let route = watched.get().unwrap_or_else(|| Arc::from("unmatched"));
                 let mut all = inner
                     .series
                     .lock()

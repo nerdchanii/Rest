@@ -97,7 +97,7 @@ let sizes = metrics.histogram_with_buckets("upload_bytes", "Upload sizes.", &[1e
 
 ### 아직 없는 것
 
-- 분산 추적(OpenTelemetry). 로그는 `tracing`으로 나가므로 `tracing-opentelemetry`를 직접 붙일 수 있습니다.
+- 메트릭의 OTLP 전송. 추적은 [분산 추적](22-opentelemetry.md)을 봅니다.
 
 ## 예약 작업
 

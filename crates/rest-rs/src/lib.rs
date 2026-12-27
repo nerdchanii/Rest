@@ -54,6 +54,7 @@ mod application;
 mod aspect;
 #[cfg(feature = "auth")]
 pub mod auth;
+pub mod cache;
 mod container;
 #[cfg(feature = "sqlx")]
 pub mod db;
@@ -83,7 +84,7 @@ pub use rest_rs_http::try_blocking;
 #[cfg(feature = "ws")]
 pub use rest_rs_http::ws;
 pub use rest_rs_http::{
-    blocking, files, health, metrics, multipart, sse, stream, Cookie, SameSite,
+    blocking, files, health, metrics, multipart, sse, stream, trace, Cookie, SameSite,
 };
 pub use rest_rs_http::{
     middleware, App, Error, IntoResponse, Json, Method, Next, Request, Response, Result, Router,

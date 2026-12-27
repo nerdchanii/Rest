@@ -68,6 +68,9 @@ jobs:
           for features in "" auth jwks sqlx ws tls tower; do
             cargo check -p rest-rs --all-targets --features "$features"
           done
+          for features in "" jwks; do
+            cargo check -p rest-rs-client --all-targets --features "$features"
+          done
 
   package:
     runs-on: ubuntu-latest
@@ -76,7 +79,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Every crate builds from what would be published
-        run: cargo package -p rest-rs-http -p rest-rs-macros -p rest-rs -p rest-rs-redis -p rest-rs-cli
+        run: cargo package -p rest-rs-http -p rest-rs-macros -p rest-rs -p rest-rs-redis -p rest-rs-client -p rest-rs-otel -p rest-rs-cli
 
   platforms:
     strategy:

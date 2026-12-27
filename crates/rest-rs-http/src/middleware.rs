@@ -73,6 +73,33 @@ pub async fn request_id(mut req: Request, next: Next) -> Response {
     }
 }
 
+/// Join the trace the caller started (the `traceparent` header), or start
+/// one. The context is available to the handler as
+/// [`trace::current()`](crate::trace::current) and as a
+/// [`TraceContext`](crate::trace::TraceContext) extension, and every log
+/// line written while the request is handled carries its `trace_id`.
+///
+/// Add it before [`logger`]. See [`crate::trace`].
+pub async fn trace_context(mut req: Request, next: Next) -> Response {
+    use tracing::Instrument;
+
+    let context = req
+        .header("traceparent")
+        .and_then(crate::trace::TraceContext::parse)
+        .map_or_else(crate::trace::TraceContext::new_root, |parent| {
+            parent.child()
+        });
+    req.insert(context);
+    let span = tracing::info_span!(
+        "request",
+        trace_id = %context.trace_id(),
+        span_id = %context.span_id()
+    );
+    crate::trace::scope(context, next.run(req))
+        .instrument(span)
+        .await
+}
+
 /// Answer `503 Service Unavailable` when a request takes longer than `limit`
 /// to produce its response.
 ///

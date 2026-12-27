@@ -1,0 +1,28 @@
+[package]
+name = "rest-rs-otel"
+description = "OpenTelemetry for Rest.rs: one span per request, exported over OTLP to Jaeger, Tempo, Datadog and the like."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["opentelemetry", "tracing", "otlp", "web", "framework"]
+categories.workspace = true
+readme = "README.md"
+
+[dependencies]
+opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace", "rt-tokio"] }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider"] }
+rest-rs.workspace = true
+rustls.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic-messages", "trace"] }
+prost = "0.14"
+rest-rs-client = { path = "../rest-rs-client", version = "0.1.0" }
+serde_json.workspace = true

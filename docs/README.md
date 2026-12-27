@@ -21,6 +21,9 @@
 | [인증](17-auth.md) | JWT, 세션, 요청별 값(`#[from]`, `#[extract]`) |
 | [데이터베이스](18-database.md) | sqlx 연결 풀 주입, `#[transactional]` |
 | [OpenAPI와 tower](19-openapi-tower.md) | API 문서 자동 생성, Swagger UI, tower 레이어 사용 |
-| [생태계](20-ecosystem.md) | `rest` CLI, Redis 연동(세션·요청 수 제한·락) |
+| [생태계](20-ecosystem.md) | 같이 쓰는 크레이트 목록, `rest` CLI, Redis 연동(세션·요청 수 제한·락·캐시) |
+| [HTTP 클라이언트](21-http-client.md) | 다른 서비스 호출, 인증 서버 키 자동 갱신 |
+| [분산 추적](22-opentelemetry.md) | `traceparent`, OpenTelemetry(OTLP) 내보내기 |
+| [캐시](23-caching.md) | `Cache`, 메모리·Redis 저장소 |
 
 에이전트가 코드를 작성할 때 지킬 규칙은 저장소 루트의 [`AGENTS.md`](../AGENTS.md)에 있습니다.

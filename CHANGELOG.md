@@ -4,6 +4,15 @@ All notable changes are listed here. Versions follow [semantic versioning](https
 
 ## Unreleased
 
+### Ecosystem
+
+- Added: `rest-rs-client`, an HTTP client for calling other services: timeouts by default, the request's trace passed on, no answer mapped to `502`/`504`, response bodies limited. `RemoteJwks` (feature `jwks`) downloads an identity provider's keys and keeps them fresh.
+- Added: `rest-rs-otel`: one OpenTelemetry span per request, exported over OTLP/HTTP.
+- Added: `rest_rs::cache` (`Cache`, `CacheStore`, `MemoryCache`) and `RedisCache` in `rest-rs-redis`. Concurrent misses of one key load once; a failing store does not fail the request.
+- Added: `middleware::trace_context` and `rest_rs::trace`: W3C `traceparent` in, a `trace_id` on every log line of the request, and the context to pass on.
+- Added: `Request::watch_route()`, so middleware outside this repository can label by route pattern.
+- Docs: guides for the HTTP client, tracing and caching; the ecosystem guide says what to use for each kind of integration and how to write one.
+
 ### Shipping readiness
 
 - Changed: sqlx 0.9 (was 0.8) and a minimum Rust version of 1.94 (was 1.85). This also clears the two dependency advisories that were on record; none remain.
