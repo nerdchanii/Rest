@@ -110,7 +110,7 @@ cargo test --workspace
 | 실시간 | SSE, WebSocket |
 | 운영 | 헬스 체크, Prometheus 메트릭, 예약 작업 |
 | 인증 | JWT, 세션, 요청별 값 주입(`#[from]`, `#[extract]`) |
-| 데이터 | sqlx 연결 풀, `#[transactional]` 트랜잭션 |
+| 데이터 | sqlx 또는 SeaORM 연결 풀, `#[transactional]` 트랜잭션 |
 | API 문서 | 컨트롤러에서 OpenAPI 3.1 자동 생성 |
 | 호환 | tower 레이어를 미들웨어로 사용 |
 
@@ -198,6 +198,7 @@ error[E0277]: `Db` is not available in module `UserModule`
 | 그 외 `crates/*` | 위 둘을 이루는, 한 가지 일만 하는 크레이트들. [목록과 의존 방향](docs/02-architecture.md) |
 | `rest-rs-cli` | `rest new`, `rest generate resource` — 프로젝트와 기능 코드 생성 |
 | `rest-rs-redis` | Redis: 인스턴스 간 세션 공유, 요청 수 제한, 락, 캐시 |
+| `rest-rs-seaorm` | SeaORM: 연결 풀 주입, `#[transactional]` |
 | `rest-rs-client` | 다른 서비스를 부르는 HTTP 클라이언트: 기본 제한 시간, 추적 전달, 인증 서버 키(JWKS) 자동 갱신 |
 | `rest-rs-otel` | OpenTelemetry: 요청별 스팬을 Jaeger·Tempo·Datadog 등으로 전송 |
 | `rest-rs-crypto` | TLS 암호 provider: 양자내성 하이브리드 키 교환(X25519MLKEM768), C 툴체인 불필요 |
@@ -225,7 +226,7 @@ rest-rs = { git = "https://github.com/nerdchanii/Rest", features = ["auth", "sql
 |---|---|---|
 | `auth` | JWT(HS256), 서버 측 세션 | [인증](docs/17-auth.md) |
 | `jwks` | 외부 인증 서버 토큰 검증(RS256, ES256) | [인증](docs/17-auth.md) |
-| `sqlx` | DB 연결 풀 주입, `#[transactional]` | [데이터베이스](docs/18-database.md) |
+| `sqlx` | sqlx 연결 풀 주입 | [데이터베이스](docs/18-database.md) |
 | `ws` | WebSocket | [WebSocket과 HTTPS](docs/16-websocket-tls.md) |
 | `tls` | HTTPS 직접 처리 | [WebSocket과 HTTPS](docs/16-websocket-tls.md) |
 | `tower` | tower 레이어를 미들웨어로 사용 | [OpenAPI와 tower](docs/19-openapi-tower.md) |

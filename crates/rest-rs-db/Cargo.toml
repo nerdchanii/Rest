@@ -13,6 +13,5 @@ readme = "../../README.md"
 [dependencies]
 rest-rs-di.workspace = true
 rest-rs-error.workspace = true
+rest-rs-tx.workspace = true
 sqlx.workspace = true
-tokio.workspace = true
-tracing.workspace = true

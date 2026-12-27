@@ -41,6 +41,7 @@
 | `rest-rs-auth` | JWT, 세션 (`auth`, `jwks`) |
 | `rest-rs-cache` | 캐시 |
 | `rest-rs-db` | DB 연결과 트랜잭션 (`sqlx`) |
+| `rest-rs-tx` | DB 어댑터가 공유하는 연결 설정과 트랜잭션 범위 |
 | `rest-rs-schedule` | 예약 작업, cron |
 | `rest-rs-macros` | 속성·derive 매크로 |
 
@@ -56,7 +57,8 @@ rest-rs-http ──► server, middleware, metrics, tower ──► router ─�
 
 - 화살표는 한 방향입니다. 아래 크레이트는 위 크레이트를 모릅니다.
 - `di`, `validation`, `cache`, `db`, `schedule`은 요청·응답·서버를 모릅니다. `error`만 압니다. (`cache`, `db`, `schedule`은 `di`도 씁니다.)
-- `aop`와 `openapi`는 이 저장소의 다른 크레이트에 의존하지 않습니다.
+- `tx`는 `rest-rs-db`와 `rest-rs-seaorm`이 함께 씁니다.
+- `aop`, `openapi`, `tx`는 이 저장소의 다른 크레이트에 의존하지 않습니다.
 - 라이브러리를 만들 때는 필요한 작은 크레이트만 의존하세요. `rest-rs-client`가 그 예입니다.
 
 ## 계층

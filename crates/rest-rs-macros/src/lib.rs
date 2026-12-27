@@ -148,8 +148,8 @@ pub fn retry(attr: TokenStream, item: TokenStream) -> TokenStream {
     expand(retry::expand(attr.into(), item.into()))
 }
 
-/// Run an `async` method in a database transaction (needs the `sqlx`
-/// feature of `rest-rs`).
+/// Run an `async` method in a database transaction. Needs a database
+/// adapter: the `sqlx` feature of `rest-rs`, or `rest-rs-seaorm`.
 ///
 /// ```ignore
 /// #[transactional(self.db)]
@@ -160,8 +160,10 @@ pub fn retry(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// ```
 ///
 /// `Ok` commits, `Err` or a panic rolls back. The argument is the
-/// `Db` (or `Arc<Db>`) to open the transaction on. The error type must
-/// implement `From<sqlx::Error>`; `rest_rs::Error` does.
+/// `Db` (or `Arc<Db>`) to open the transaction on: any type with an
+/// `async fn transaction(&self, work: impl Future)`. The error type must
+/// implement `From` for the adapter's error (`sqlx::Error`,
+/// `sea_orm::DbErr`); `rest_rs::Error` does.
 #[proc_macro_attribute]
 pub fn transactional(attr: TokenStream, item: TokenStream) -> TokenStream {
     expand(transactional::expand(attr.into(), item.into()))

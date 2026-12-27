@@ -13,6 +13,9 @@ All notable changes are listed here. Versions follow [semantic versioning](https
 
 ### Ecosystem
 
+- Added: `rest-rs-seaorm`, a SeaORM 2 adapter: an injectable `Db` that SeaORM accepts as a connection and that takes part in `#[transactional]`.
+- Added: `rest-rs-tx`, the transaction scope and `DbSettings` shared by database adapters. `rest_rs::db` is built on it and does not change.
+- Changed: `#[transactional]` is available without the `sqlx` feature, for use with other adapters.
 - Added: `rest-rs-crypto`, the rustls provider every TLS connection now uses: *ring* plus the post-quantum hybrid key exchange X25519MLKEM768, preferred when the peer supports it. No C toolchain is needed. ML-KEM comes from the RustCrypto `ml-kem` crate, which has not been independently audited; interoperability is tested against AWS-LC.
 - Added: `HttpClientBuilder::trust_certificate_pem`, for services signed by a private certificate authority.
 - Added: `rest-rs-client`, an HTTP client for calling other services: timeouts by default, the request's trace passed on, no answer mapped to `502`/`504`, response bodies limited. `RemoteJwks` (feature `jwks`) downloads an identity provider's keys and keeps them fresh.

@@ -39,9 +39,11 @@ cargo test --workspace --all-features
 | `crates/rest-rs-openapi` | Schemas and the OpenAPI document |
 | `crates/rest-rs-auth` | JWT, sessions, JWKS verification |
 | `crates/rest-rs-cache` | Cache and its store trait |
+| `crates/rest-rs-tx` | What database adapters share: settings, transaction scope |
 | `crates/rest-rs-db` | sqlx pool and transactions |
 | `crates/rest-rs-schedule` | Interval and cron jobs |
 | `crates/rest-rs-redis` | Redis: sessions, rate limiting, locks, cache |
+| `crates/rest-rs-seaorm` | SeaORM pool and transactions |
 | `crates/rest-rs-client` | HTTP client for calling other services; JWKS download |
 | `crates/rest-rs-otel` | OpenTelemetry trace export |
 | `crates/rest-rs-crypto` | The rustls provider: ring plus post-quantum hybrid key exchange |

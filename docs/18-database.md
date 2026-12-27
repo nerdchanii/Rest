@@ -1,5 +1,18 @@
 # 데이터베이스와 트랜잭션
 
+쿼리를 무엇으로 쓸지에 따라 어댑터를 고릅니다.
+
+| 쿼리 작성 | 어댑터 | 연결을 넘기는 법 |
+|---|---|---|
+| sqlx (SQL을 직접 작성) | `rest-rs`의 `sqlx` 기능 → `rest_rs::db::Db<Postgres>` | `&mut *self.db.conn().await?` |
+| SeaORM 2 (엔티티) | `rest-rs-seaorm` 크레이트 → `rest_rs_seaorm::Db` ([아래](#seaorm)) | `&*self.db` |
+
+- `DbSettings`, `#[transactional]`, 트랜잭션 규칙은 어느 쪽이든 같습니다.
+- 서비스가 리포지토리 트레이트에 의존하면, 어댑터를 바꿀 때 고칠 곳은 리포지토리 구현과 `Db` 타입을 적은 곳뿐입니다.
+- 어댑터마다 연결 풀이 따로입니다. 두 어댑터의 쿼리를 한 트랜잭션으로 묶을 수는 없습니다.
+
+## sqlx
+
 `sqlx` 기능(feature)을 켜고, 쓰는 드라이버로 sqlx를 직접 추가합니다.
 
 ```toml
@@ -78,7 +91,7 @@ impl AccountRepository {
 
 ## 트랜잭션
 
-`#[transactional]`은 `rest_rs::prelude::*`에 들어 있습니다(`sqlx` 기능을 켰을 때).
+`#[transactional]`은 `rest_rs::prelude::*`에 들어 있습니다.
 
 ```rust
 #[injectable]
@@ -108,7 +121,7 @@ impl TransferService {
 | 커밋 실패 | 메서드가 `Err`를 반환 |
 
 - 메서드는 `async`이고 `Result`를 반환해야 합니다.
-- 에러 타입은 `From<sqlx::Error>`여야 합니다. `rest_rs::Error`는 해당됩니다.
+- 에러 타입은 `From<sqlx::Error>`(SeaORM은 `From<DbErr>`)여야 합니다. `rest_rs::Error`는 해당됩니다.
 - 트랜잭션 안에서 호출된 다른 `#[transactional]` 메서드는 **같은 트랜잭션에 합류**합니다. 가장 바깥 메서드가 커밋을 결정합니다.
 - 매크로 없이 `self.db.transaction(async { ... }).await`로도 쓸 수 있습니다.
 
@@ -145,6 +158,69 @@ async fn ready(&self) -> Report {
 ```
 
 - `sqlx::migrate!`를 쓰려면 sqlx의 `migrate` 기능을 켭니다.
+
+## SeaORM
+
+```toml
+rest-rs = { git = "https://github.com/nerdchanii/Rest" }
+rest-rs-seaorm = { git = "https://github.com/nerdchanii/Rest" }
+sea-orm = { version = "2", features = ["runtime-tokio", "sqlx-postgres"] }
+```
+
+- `rest-rs`의 `sqlx` 기능은 필요 없습니다.
+- DB 종류는 `sea-orm`의 드라이버 기능(`sqlx-postgres`, `sqlx-mysql`, `sqlx-sqlite`)과 접속 주소로 정해집니다. 그래서 `Db`에 타입 인자가 없습니다.
+
+```rust
+use rest_rs::prelude::*;
+use rest_rs_seaorm::{Db, DbSettings};
+use sea_orm::entity::prelude::*;
+
+#[module(
+    imports(ConfigModule::{AppConfig}),
+    providers(Db),
+    binds(dyn DbSettings => AppConfig),
+    exports(Db)
+)]
+pub struct DatabaseModule;
+
+#[injectable]
+pub struct SeaOrmAccounts {
+    db: Arc<Db>,
+}
+
+impl SeaOrmAccounts {
+    pub async fn find(&self, id: i64) -> Result<account::Model> {
+        account::Entity::find_by_id(id)
+            .one(&*self.db)
+            .await?
+            .ok_or_else(|| Error::not_found("no such account"))
+    }
+}
+```
+
+- SeaORM이 연결을 받는 자리에 `&*self.db`를 넘깁니다. 트랜잭션 안이면 그 트랜잭션에서, 밖이면 풀의 연결에서 실행됩니다.
+- 트랜잭션은 위와 같이 `#[transactional(self.db)]`를 씁니다.
+- 관계까지 함께 저장하는 모델(`ActiveModel::builder()`)도 현재 트랜잭션에 참여합니다.
+- 실행한 SQL은 `debug`로 기록합니다(SeaORM 기본값은 `info`). 풀 설정을 직접 하려면 `Db::new(connection)`을 씁니다.
+
+### SeaORM의 `begin`
+
+- `self.db.begin()`은 `#[transactional]` 안에서는 세이브포인트, 밖에서는 새 트랜잭션입니다. 일부만 되돌려야 할 때만 씁니다.
+- 밖에서 `begin()`으로 연 트랜잭션에는 `&*self.db`로 실행한 쿼리가 참여하지 않습니다. 돌려받은 트랜잭션을 직접 넘겨야 합니다. 보통은 `#[transactional]`을 씁니다.
+- 세이브포인트는 바깥 트랜잭션보다 먼저 끝나야 합니다. 남아 있으면 커밋하지 않고 에러를 반환합니다.
+
+### 한계
+
+- 결과를 한 행씩 받는 `stream()`에는 `Db`를 넘길 수 없습니다. `self.db.pool()`을 넘기며, 이 쿼리는 트랜잭션에 참여하지 않습니다.
+
+## 다른 ORM 붙이기
+
+`rest-rs-tx`의 `Connector`를 구현합니다. `begin`, `commit`, `rollback`과 연결이 새어 나갔을 때의 에러만 정하면 됩니다.
+
+- 트랜잭션 합류, 롤백, 태스크 구분은 `Transactions`가 맡습니다.
+- `transaction` 메서드가 있는 `Db` 타입을 만들면 `#[transactional(self.db)]`가 그대로 동작합니다.
+- `Connector::Transaction`은 커밋 없이 버려질 때(drop) 롤백되어야 합니다.
+- `rest-rs-seaorm`과 `rest-rs-db`가 예입니다.
 
 ## 테스트
 
