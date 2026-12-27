@@ -38,57 +38,57 @@
 
 #![forbid(unsafe_code)]
 
-use std::any::Any;
 use std::future::Future;
 use std::ops::{Deref, DerefMut};
-use std::sync::Arc;
 
 use sqlx::pool::{PoolConnection, PoolOptions};
 use sqlx::{Database, Pool, Transaction};
-use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use rest_rs_di::{Container, Has, Injectable};
 use rest_rs_error::Result;
+use rest_rs_tx::{Connector, Current, Transactions};
 
-/// The transactions open in the current task, innermost first.
-struct Scope {
-    /// Which [`Db`] the transaction belongs to.
-    db: usize,
-    /// An `Arc<Slot<DB>>`.
-    slot: Arc<dyn Any + Send + Sync>,
-    outer: Option<Arc<Scope>>,
+pub use rest_rs_tx::DbSettings;
+
+/// How sqlx runs a transaction.
+struct Sqlx<DB: Database>(Pool<DB>);
+
+impl<DB: Database> Clone for Sqlx<DB> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
 }
 
-type Slot<DB> = Mutex<Option<Transaction<'static, DB>>>;
+impl<DB: Database> Connector for Sqlx<DB> {
+    type Transaction = Transaction<'static, DB>;
+    type Error = sqlx::Error;
 
-tokio::task_local! {
-    static CURRENT: Arc<Scope>;
-}
+    async fn begin(&self) -> std::result::Result<Self::Transaction, sqlx::Error> {
+        self.0.begin().await
+    }
 
-/// Where the connection settings come from. Implement it on your
-/// configuration provider and bind it: `binds(dyn DbSettings => AppConfig)`.
-pub trait DbSettings: Send + Sync + 'static {
-    /// The connection URL, e.g. `postgres://user:pass@host/db`.
-    fn url(&self) -> String;
+    async fn commit(transaction: Self::Transaction) -> std::result::Result<(), sqlx::Error> {
+        transaction.commit().await
+    }
 
-    /// The most connections the pool opens (default 10).
-    fn max_connections(&self) -> u32 {
-        10
+    async fn rollback(transaction: Self::Transaction) -> std::result::Result<(), sqlx::Error> {
+        transaction.rollback().await
+    }
+
+    fn escaped(message: &'static str) -> sqlx::Error {
+        sqlx::Error::Protocol(message.to_owned())
     }
 }
 
 /// A connection pool that knows about the current transaction.
 pub struct Db<DB: Database> {
-    pool: Pool<DB>,
-    /// Identity of this `Db`, shared by its clones.
-    id: Arc<()>,
+    transactions: Transactions<Sqlx<DB>>,
 }
 
 impl<DB: Database> Clone for Db<DB> {
     fn clone(&self) -> Self {
         Self {
-            pool: self.pool.clone(),
-            id: self.id.clone(),
+            transactions: self.transactions.clone(),
         }
     }
 }
@@ -97,8 +97,7 @@ impl<DB: Database> Db<DB> {
     /// Wrap an existing pool.
     pub fn new(pool: Pool<DB>) -> Self {
         Self {
-            pool,
-            id: Arc::new(()),
+            transactions: Transactions::new(Sqlx(pool)),
         }
     }
 
@@ -118,7 +117,7 @@ impl<DB: Database> Db<DB> {
     /// The underlying pool. Queries run on it directly never take part in
     /// a transaction: prefer [`Db::conn`].
     pub fn pool(&self) -> &Pool<DB> {
-        &self.pool
+        &self.transactions.connector().0
     }
 
     /// The connection to run a query on: the current transaction's inside
@@ -127,9 +126,9 @@ impl<DB: Database> Db<DB> {
     /// Use it for one query and let it go: `&mut *db.conn().await?`.
     /// Holding one while asking for another inside a transaction waits forever.
     pub async fn conn(&self) -> std::result::Result<Conn<DB>, sqlx::Error> {
-        match self.current() {
-            Some(slot) => Ok(Conn(Kind::Transaction(slot.lock_owned().await))),
-            None => Ok(Conn(Kind::Pooled(self.pool.acquire().await?))),
+        match self.transactions.current().await {
+            Some(transaction) => Ok(Conn(Kind::Transaction(transaction))),
+            None => Ok(Conn(Kind::Pooled(self.pool().acquire().await?))),
         }
     }
 
@@ -152,77 +151,19 @@ impl<DB: Database> Db<DB> {
         F: Future<Output = std::result::Result<T, E>>,
         E: From<sqlx::Error>,
     {
-        if self.current().is_some() {
-            return work.await;
-        }
-
-        let slot: Arc<Slot<DB>> = Arc::new(Mutex::new(Some(self.pool.begin().await?)));
-        let scope = Arc::new(Scope {
-            db: self.key(),
-            slot: slot.clone(),
-            outer: CURRENT.try_with(Arc::clone).ok(),
-        });
-        let outcome = CURRENT.scope(scope, work).await;
-
-        // Every connection handed out inside `work` is back by now, unless
-        // one was moved somewhere that outlives it. Waiting for that one
-        // could wait forever, so the transaction is given up instead: it
-        // rolls back when the stray connection is dropped.
-        let transaction = match slot.try_lock() {
-            Ok(mut slot) => slot.take(),
-            Err(_) => {
-                tracing::error!(
-                    "a connection from `Db::conn` outlived its transaction (moved to another task or stored?); rolling back"
-                );
-                return match outcome {
-                    Err(error) => Err(error),
-                    Ok(_) => Err(E::from(sqlx::Error::Protocol(
-                        "a connection outlived its transaction; nothing was committed".to_owned(),
-                    ))),
-                };
-            }
-        };
-        match (transaction, outcome) {
-            (Some(transaction), Ok(value)) => {
-                transaction.commit().await?;
-                Ok(value)
-            }
-            (Some(transaction), Err(error)) => {
-                if let Err(rollback) = transaction.rollback().await {
-                    tracing::error!(error = %rollback, "rollback failed");
-                }
-                Err(error)
-            }
-            (None, outcome) => outcome,
-        }
+        self.transactions.run(work).await
     }
 
     /// Whether the database answers. For health checks.
     pub async fn ping(&self) -> std::result::Result<(), sqlx::Error> {
         use sqlx::Connection;
-        self.pool.acquire().await?.ping().await
+        self.pool().acquire().await?.ping().await
     }
 
     /// Close the pool, waiting for connections in use. Call it from
     /// `Lifecycle::on_shutdown`.
     pub async fn close(&self) {
-        self.pool.close().await;
-    }
-
-    fn key(&self) -> usize {
-        Arc::as_ptr(&self.id) as usize
-    }
-
-    /// The slot of the innermost open transaction on this `Db`.
-    fn current(&self) -> Option<Arc<Slot<DB>>> {
-        let mut scope = CURRENT.try_with(Arc::clone).ok();
-        while let Some(current) = scope {
-            if current.db == self.key() {
-                return current.slot.clone().downcast::<Slot<DB>>().ok();
-            }
-            scope = current.outer.clone();
-        }
-        None
+        self.pool().close().await;
     }
 }
 
@@ -232,7 +173,7 @@ pub struct Conn<DB: Database>(Kind<DB>);
 
 enum Kind<DB: Database> {
     Pooled(PoolConnection<DB>),
-    Transaction(OwnedMutexGuard<Option<Transaction<'static, DB>>>),
+    Transaction(Current<Transaction<'static, DB>>),
 }
 
 impl<DB: Database> Deref for Conn<DB> {
@@ -241,9 +182,7 @@ impl<DB: Database> Deref for Conn<DB> {
     fn deref(&self) -> &Self::Target {
         match &self.0 {
             Kind::Pooled(connection) => connection,
-            Kind::Transaction(guard) => guard
-                .as_ref()
-                .expect("the transaction is open while its scope runs"),
+            Kind::Transaction(transaction) => transaction,
         }
     }
 }
@@ -252,9 +191,7 @@ impl<DB: Database> DerefMut for Conn<DB> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         match &mut self.0 {
             Kind::Pooled(connection) => connection,
-            Kind::Transaction(guard) => guard
-                .as_mut()
-                .expect("the transaction is open while its scope runs"),
+            Kind::Transaction(transaction) => transaction,
         }
     }
 }

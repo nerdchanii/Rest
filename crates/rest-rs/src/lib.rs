@@ -101,9 +101,9 @@ pub use rest_rs_http::{
     App, Cookie, Error, IntoResponse, Json, Method, Next, Request, Response, Result, Router,
     SameSite, Server, StatusCode,
 };
-#[cfg(feature = "sqlx")]
-pub use rest_rs_macros::transactional;
-pub use rest_rs_macros::{around, controller, injectable, module, retry, Schema, Validate};
+pub use rest_rs_macros::{
+    around, controller, injectable, module, retry, transactional, Schema, Validate,
+};
 pub use rest_rs_openapi as openapi;
 pub use rest_rs_openapi::Schema;
 pub use rest_rs_schedule as schedule;
@@ -113,12 +113,11 @@ pub use rest_rs_validation::{Validate, ValidationErrors};
 /// Everything an application file usually needs.
 pub mod prelude {
     pub use crate::page::{Page, PageQuery};
-    #[cfg(feature = "sqlx")]
-    pub use crate::transactional;
     pub use crate::{
-        around, async_trait, controller, injectable, module, retry, Application, Aspect, Error,
-        FromRequest, Guard, Interceptor, IntoResponse, JoinPoint, Json, Lifecycle, Method, Next,
-        Provide, Request, Response, Result, Schema, StatusCode, Traced, Validate, ValidationErrors,
+        around, async_trait, controller, injectable, module, retry, transactional, Application,
+        Aspect, Error, FromRequest, Guard, Interceptor, IntoResponse, JoinPoint, Json, Lifecycle,
+        Method, Next, Provide, Request, Response, Result, Schema, StatusCode, Traced, Validate,
+        ValidationErrors,
     };
     pub use crate::{blocking, try_blocking};
 }

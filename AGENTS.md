@@ -116,6 +116,7 @@ rest generate resource product
 |---|---|
 | 다른 HTTP API 호출 | `rest-rs-client`의 `HttpClient`를 주입받는다. `reqwest`를 직접 만들지 않는다(제한 시간·추적 전달이 빠진다) |
 | 느린 조회 결과 보관 | `Arc<Cache>`의 `get_or_load`. 키에 사용자·리소스 id를 넣는다 |
+| 데이터베이스 | SQL은 `sqlx` 기능의 `rest_rs::db::Db`, SeaORM은 `rest_rs_seaorm::Db`. 쿼리에 `pool()`을 넘기지 않는다(트랜잭션에서 빠진다) |
 | Redis | `rest-rs-redis` (세션, 요청 수 제한, 락, 캐시) |
 | 외부 인증 서버 토큰 | `JwtVerifier` + `RemoteJwks` |
 | 추적 | `telemetry.middleware()` 또는 `trace_context` 중 하나만. 작업 구간은 `rest_rs_otel::span(..)` |

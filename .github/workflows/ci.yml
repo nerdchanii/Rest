@@ -63,7 +63,7 @@ jobs:
       - name: Every feature builds on its own
         run: |
           for crate in error http-types trace router server middleware metrics files sse ws tower \
-            di aop validation openapi cache schedule db auth; do
+            di aop validation openapi cache schedule tx db seaorm auth; do
             cargo check -p "rest-rs-$crate"
           done
           cargo check -p rest-rs-server --features tls
@@ -91,7 +91,7 @@ jobs:
             -p rest-rs-server -p rest-rs-middleware -p rest-rs-metrics -p rest-rs-files -p rest-rs-sse \
             -p rest-rs-ws -p rest-rs-tower -p rest-rs-http -p rest-rs-macros -p rest-rs-di \
             -p rest-rs-aop -p rest-rs-validation -p rest-rs-openapi -p rest-rs-cache -p rest-rs-schedule \
-            -p rest-rs-db -p rest-rs-auth -p rest-rs -p rest-rs-redis -p rest-rs-client \
+            -p rest-rs-tx -p rest-rs-db -p rest-rs-auth -p rest-rs -p rest-rs-redis -p rest-rs-seaorm -p rest-rs-client \
             -p rest-rs-otel -p rest-rs-cli
 
   platforms:
@@ -113,7 +113,7 @@ jobs:
             -p rest-rs-server -p rest-rs-middleware -p rest-rs-metrics -p rest-rs-files -p rest-rs-sse \
             -p rest-rs-ws -p rest-rs-tower -p rest-rs-http -p rest-rs-macros -p rest-rs-di \
             -p rest-rs-aop -p rest-rs-validation -p rest-rs-openapi -p rest-rs-cache -p rest-rs-schedule \
-            -p rest-rs-db -p rest-rs-auth -p rest-rs
+            -p rest-rs-tx -p rest-rs-db -p rest-rs-auth -p rest-rs
 
   dependencies:
     runs-on: ubuntu-latest

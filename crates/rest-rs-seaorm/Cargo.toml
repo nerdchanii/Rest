@@ -1,0 +1,26 @@
+[package]
+name = "rest-rs-seaorm"
+description = "SeaORM for Rest.rs: an injectable connection pool and #[transactional]."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+
+[dependencies]
+rest-rs-di.workspace = true
+rest-rs-error.workspace = true
+rest-rs-tx.workspace = true
+sea-orm.workspace = true
+async-trait.workspace = true
+log = "0.4"
+tracing.workspace = true
+
+[dev-dependencies]
+rest-rs.workspace = true
+sea-orm = { workspace = true, features = ["macros", "sqlx-sqlite"] }
+futures-util.workspace = true
+tokio.workspace = true
