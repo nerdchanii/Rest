@@ -44,6 +44,8 @@ hmac = "0.12"
 sha2 = "0.10"
 ring = "0.17"
 sea-orm = { version = "2", default-features = false, features = ["runtime-tokio"] }
+diesel = { version = "2.4", default-features = false }
+diesel-async = { version = "0.10", default-features = false, features = ["deadpool"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio"] }
 bytes = "1"
 flate2 = "1"

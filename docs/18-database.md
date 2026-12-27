@@ -6,10 +6,11 @@
 |---|---|---|
 | sqlx (SQL을 직접 작성) | `rest-rs`의 `sqlx` 기능 → `rest_rs::db::Db<Postgres>` | `&mut *self.db.conn().await?` |
 | SeaORM 2 (엔티티) | `rest-rs-seaorm` 크레이트 → `rest_rs_seaorm::Db` ([아래](#seaorm)) | `&*self.db` |
+| Diesel 2.4 (타입 검사되는 쿼리) | `rest-rs-diesel` 크레이트 → `rest_rs_diesel::Db<AsyncPgConnection>` ([아래](#diesel)) | `&mut *self.db.conn().await?` |
 
 - `DbSettings`, `#[transactional]`, 트랜잭션 규칙은 어느 쪽이든 같습니다.
 - 서비스가 리포지토리 트레이트에 의존하면, 어댑터를 바꿀 때 고칠 곳은 리포지토리 구현과 `Db` 타입을 적은 곳뿐입니다.
-- 어댑터마다 연결 풀이 따로입니다. 두 어댑터의 쿼리를 한 트랜잭션으로 묶을 수는 없습니다.
+- 어댑터마다 연결 풀이 따로입니다. 서로 다른 어댑터의 쿼리를 한 트랜잭션으로 묶을 수는 없습니다.
 
 ## sqlx
 
@@ -121,7 +122,7 @@ impl TransferService {
 | 커밋 실패 | 메서드가 `Err`를 반환 |
 
 - 메서드는 `async`이고 `Result`를 반환해야 합니다.
-- 에러 타입은 `From<sqlx::Error>`(SeaORM은 `From<DbErr>`)여야 합니다. `rest_rs::Error`는 해당됩니다.
+- 에러 타입은 `From<sqlx::Error>`(SeaORM은 `From<DbErr>`, Diesel은 `From<DbError>`)여야 합니다. `rest_rs::Error`는 해당됩니다.
 - 트랜잭션 안에서 호출된 다른 `#[transactional]` 메서드는 **같은 트랜잭션에 합류**합니다. 가장 바깥 메서드가 커밋을 결정합니다.
 - 매크로 없이 `self.db.transaction(async { ... }).await`로도 쓸 수 있습니다.
 
@@ -213,6 +214,65 @@ impl SeaOrmAccounts {
 
 - 결과를 한 행씩 받는 `stream()`에는 `Db`를 넘길 수 없습니다. `self.db.pool()`을 넘기며, 이 쿼리는 트랜잭션에 참여하지 않습니다.
 
+## Diesel
+
+```toml
+rest-rs = { git = "https://github.com/nerdchanii/Rest" }
+rest-rs-diesel = { git = "https://github.com/nerdchanii/Rest" }
+diesel = { version = "2.4", default-features = false }
+diesel-async = { version = "0.10", features = ["postgres"] }
+```
+
+- 비동기 연결인 `diesel-async`를 씁니다. `rest-rs`의 `sqlx` 기능은 필요 없습니다.
+- PostgreSQL은 `libpq` 설치가 필요 없습니다.
+
+| DB | `diesel-async` 기능 | 연결 타입 |
+|---|---|---|
+| PostgreSQL | `postgres` | `AsyncPgConnection` |
+| MySQL | `mysql` | `AsyncMysqlConnection` |
+| SQLite | `sqlite` | `SyncConnectionWrapper<SqliteConnection>` |
+
+```rust
+use diesel::prelude::*;
+use diesel_async::{AsyncPgConnection, RunQueryDsl};
+use rest_rs::prelude::*;
+use rest_rs_diesel::{Db, DbSettings};
+
+#[module(
+    imports(ConfigModule::{AppConfig}),
+    providers(Db<AsyncPgConnection>),
+    binds(dyn DbSettings => AppConfig),
+    exports(Db<AsyncPgConnection>)
+)]
+pub struct DatabaseModule;
+
+#[injectable]
+pub struct DieselAccounts {
+    db: Arc<Db<AsyncPgConnection>>,
+}
+
+impl DieselAccounts {
+    pub async fn add(&self, id: i64, amount: i64) -> Result<()> {
+        diesel::update(accounts::table.find(id))
+            .set(accounts::balance.eq(accounts::balance + amount))
+            .execute(&mut *self.db.conn().await?)
+            .await?;
+        Ok(())
+    }
+}
+```
+
+- 쓰는 법과 주의할 점은 sqlx와 같습니다. `conn()`은 쿼리마다 부르고 변수에 잡아 두지 않습니다.
+- `RunQueryDsl`은 `diesel`이 아니라 `diesel_async`의 것을 가져옵니다.
+- 빈 연결을 30초 동안 얻지 못하면 에러를 반환합니다.
+- 커밋도 롤백도 못 하고 끝난 트랜잭션(panic, 요청 취소)은 연결을 닫아서 롤백합니다. 풀은 필요할 때 새 연결을 엽니다.
+- `conn.transaction(..)`(세이브포인트)이 중간에 취소되면 바깥 트랜잭션도 커밋하지 않고 에러를 반환합니다.
+
+### 한계
+
+- `Db::connect`의 PostgreSQL 연결은 TLS를 쓰지 않습니다. TLS가 필요하면 `diesel-async`의 `ManagerConfig::custom_setup`으로 풀을 만들어 `Db::new(pool)`에 넘깁니다.
+- SQLite는 다른 연결이 쓰는 중이면 기다리지 않고 바로 실패합니다. 기다리게 하려면 같은 방법으로 연결마다 `PRAGMA busy_timeout`을 실행합니다.
+
 ## 다른 ORM 붙이기
 
 `rest-rs-tx`의 `Connector`를 구현합니다. `begin`, `commit`, `rollback`과 연결이 새어 나갔을 때의 에러만 정하면 됩니다.
@@ -220,7 +280,7 @@ impl SeaOrmAccounts {
 - 트랜잭션 합류, 롤백, 태스크 구분은 `Transactions`가 맡습니다.
 - `transaction` 메서드가 있는 `Db` 타입을 만들면 `#[transactional(self.db)]`가 그대로 동작합니다.
 - `Connector::Transaction`은 커밋 없이 버려질 때(drop) 롤백되어야 합니다.
-- `rest-rs-seaorm`과 `rest-rs-db`가 예입니다.
+- `rest-rs-db`, `rest-rs-seaorm`, `rest-rs-diesel`이 예입니다.
 
 ## 테스트
 

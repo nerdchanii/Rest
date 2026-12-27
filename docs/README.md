@@ -19,7 +19,7 @@
 | [운영](15-operations.md) | 헬스 체크, 메트릭, 예약 작업 |
 | [WebSocket과 HTTPS](16-websocket-tls.md) | 양방향 통신, TLS 직접 처리 |
 | [인증](17-auth.md) | JWT, 세션, 요청별 값(`#[from]`, `#[extract]`) |
-| [데이터베이스](18-database.md) | sqlx·SeaORM 연결 풀 주입, `#[transactional]` |
+| [데이터베이스](18-database.md) | sqlx·SeaORM·Diesel 연결 풀 주입, `#[transactional]` |
 | [OpenAPI와 tower](19-openapi-tower.md) | API 문서 자동 생성, Swagger UI, tower 레이어 사용 |
 | [생태계](20-ecosystem.md) | 같이 쓰는 크레이트 목록, `rest` CLI, Redis 연동(세션·요청 수 제한·락·캐시) |
 | [HTTP 클라이언트](21-http-client.md) | 다른 서비스 호출, 인증 서버 키 자동 갱신 |

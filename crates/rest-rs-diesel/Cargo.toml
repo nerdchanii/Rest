@@ -1,0 +1,27 @@
+[package]
+name = "rest-rs-diesel"
+description = "Diesel (through diesel-async) for Rest.rs: an injectable connection pool and #[transactional]."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+
+[dependencies]
+rest-rs-di.workspace = true
+rest-rs-error.workspace = true
+rest-rs-tx.workspace = true
+diesel.workspace = true
+diesel-async.workspace = true
+deadpool = { version = "0.13", default-features = false, features = ["managed", "rt_tokio_1"] }
+
+[dev-dependencies]
+rest-rs.workspace = true
+diesel-async = { workspace = true, features = ["postgres", "sqlite"] }
+futures-util.workspace = true
+# Builds SQLite from source, so the tests need no system library.
+libsqlite3-sys = { version = "0.40", features = ["bundled"] }
+tokio.workspace = true

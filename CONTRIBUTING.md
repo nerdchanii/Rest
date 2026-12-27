@@ -14,6 +14,7 @@ cargo test --workspace --all-features
 
 - Rust 1.94 or newer.
 - The `rest-rs-redis` tests need Redis: set `REDIS_URL`, or have `redis-server` installed. Without either they skip themselves.
+- The PostgreSQL tests of `rest-rs-diesel` need `POSTGRES_URL` (a server where they may create databases named `rest_rs_diesel_*`). Without it they skip themselves.
 
 ## Layout
 
@@ -44,6 +45,7 @@ cargo test --workspace --all-features
 | `crates/rest-rs-schedule` | Interval and cron jobs |
 | `crates/rest-rs-redis` | Redis: sessions, rate limiting, locks, cache |
 | `crates/rest-rs-seaorm` | SeaORM pool and transactions |
+| `crates/rest-rs-diesel` | Diesel (diesel-async) pool and transactions |
 | `crates/rest-rs-client` | HTTP client for calling other services; JWKS download |
 | `crates/rest-rs-otel` | OpenTelemetry trace export |
 | `crates/rest-rs-crypto` | The rustls provider: ring plus post-quantum hybrid key exchange |

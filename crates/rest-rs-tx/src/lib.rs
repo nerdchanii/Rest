@@ -1,5 +1,5 @@
 //! What the database adapters of Rest.rs share. Applications use an adapter
-//! (`rest-rs-db` for sqlx, `rest-rs-seaorm` for SeaORM), not this crate.
+//! (`rest-rs-db` for sqlx, `rest-rs-seaorm`, `rest-rs-diesel`), not this crate.
 //!
 //! An adapter says how its library begins, commits and rolls back, by
 //! implementing [`Connector`]. [`Transactions`] does the rest: it keeps the
