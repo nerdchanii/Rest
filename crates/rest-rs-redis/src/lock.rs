@@ -1,7 +1,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use rest_rs::{Container, Has, Injectable, Result};
+use rest_rs_di::{Container, Has, Injectable};
+use rest_rs_error::{Error, Result};
 
 use crate::{failed, Redis};
 
@@ -58,9 +59,8 @@ impl RedisLock {
     /// holds it; this does not wait.
     pub async fn try_acquire(&self, name: &str, ttl: Duration) -> Result<Option<Lock>> {
         let mut token = [0u8; 16];
-        getrandom::fill(&mut token).map_err(|e| {
-            rest_rs::Error::internal(format!("no randomness for the lock token: {e}"))
-        })?;
+        getrandom::fill(&mut token)
+            .map_err(|e| Error::internal(format!("no randomness for the lock token: {e}")))?;
         let token: String = token.iter().map(|byte| format!("{byte:02x}")).collect();
         let key = format!("{}{name}", self.prefix);
 

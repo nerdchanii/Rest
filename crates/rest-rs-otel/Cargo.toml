@@ -15,12 +15,16 @@ opentelemetry = { version = "0.33", default-features = false, features = ["trace
 opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace", "rt-tokio"] }
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider"] }
-rest-rs.workspace = true
 rest-rs-crypto.workspace = true
+rest-rs-error.workspace = true
+rest-rs-http-types.workspace = true
+rest-rs-router.workspace = true
+rest-rs-trace.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+rest-rs.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic-messages", "trace"] }
 prost = "0.14"

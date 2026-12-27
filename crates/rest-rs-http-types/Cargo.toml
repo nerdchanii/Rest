@@ -1,0 +1,32 @@
+[package]
+name = "rest-rs-http-types"
+description = "The HTTP vocabulary of Rest.rs: request, response, cookies, uploads and body streams. No routing, no server."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
+
+[dependencies]
+rest-rs-error.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+multer.workspace = true
+percent-encoding.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_urlencoded.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+# For the examples in the documentation. A path without a version, so that
+# publishing does not see a cycle.
+rest-rs-http = { path = "../rest-rs-http" }
+tokio.workspace = true

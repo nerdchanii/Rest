@@ -12,11 +12,19 @@ readme = "README.md"
 
 [dependencies]
 redis = { version = "1", default-features = false, features = ["tokio-comp", "connection-manager", "script"] }
-rest-rs = { workspace = true, features = ["auth"] }
+rest-rs-auth.workspace = true
+rest-rs-cache.workspace = true
+rest-rs-di.workspace = true
+rest-rs-error.workspace = true
+rest-rs-http-types.workspace = true
+rest-rs-middleware.workspace = true
+rest-rs-router.workspace = true
+async-trait.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 getrandom.workspace = true
 
 [dev-dependencies]
+rest-rs = { workspace = true, features = ["auth"] }
 serde.workspace = true
 tokio = { workspace = true, features = ["process", "test-util"] }

@@ -441,9 +441,34 @@ name = "rest-rs"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "futures-util",
+ "rest-rs-aop",
+ "rest-rs-cache",
+ "rest-rs-di",
  "rest-rs-http",
  "rest-rs-macros",
+ "rest-rs-openapi",
+ "rest-rs-schedule",
+ "rest-rs-validation",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "rest-rs-aop"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "rest-rs-cache"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "rest-rs-di",
+ "rest-rs-error",
  "serde",
  "serde_json",
  "tokio",
@@ -451,20 +476,62 @@ dependencies = [
 ]
 
 [[package]]
+name = "rest-rs-di"
+version = "0.1.0"
+dependencies = [
+ "rest-rs-error",
+]
+
+[[package]]
+name = "rest-rs-error"
+version = "0.1.0"
+dependencies = [
+ "http",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "rest-rs-files"
+version = "0.1.0"
+dependencies = [
+ "http",
+ "httpdate",
+ "rest-rs-error",
+ "rest-rs-http-types",
+ "tokio",
+]
+
+[[package]]
 name = "rest-rs-http"
 version = "0.1.0"
 dependencies = [
+ "http",
+ "rest-rs-error",
+ "rest-rs-files",
+ "rest-rs-http-types",
+ "rest-rs-metrics",
+ "rest-rs-middleware",
+ "rest-rs-router",
+ "rest-rs-server",
+ "rest-rs-sse",
+ "rest-rs-trace",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
+name = "rest-rs-http-types"
+version = "0.1.0"
+dependencies = [
  "bytes",
- "flate2",
  "futures-util",
  "http",
  "http-body-util",
- "httpdate",
  "hyper",
- "hyper-util",
- "matchit",
  "multer",
  "percent-encoding",
+ "rest-rs-error",
  "serde",
  "serde_json",
  "serde_urlencoded",
@@ -479,6 +546,106 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "rest-rs-metrics"
+version = "0.1.0"
+dependencies = [
+ "http",
+ "rest-rs-http-types",
+ "rest-rs-router",
+ "tracing",
+]
+
+[[package]]
+name = "rest-rs-middleware"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "http",
+ "rest-rs-http-types",
+ "rest-rs-router",
+ "rest-rs-trace",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "rest-rs-openapi"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "rest-rs-router"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http",
+ "matchit",
+ "percent-encoding",
+ "rest-rs-error",
+ "rest-rs-http-types",
+]
+
+[[package]]
+name = "rest-rs-schedule"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "rest-rs-di",
+ "rest-rs-error",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "rest-rs-server"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rest-rs-error",
+ "rest-rs-http-types",
+ "rest-rs-router",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "rest-rs-sse"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http",
+ "rest-rs-error",
+ "rest-rs-http-types",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "rest-rs-trace"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+]
+
+[[package]]
+name = "rest-rs-validation"
+version = "0.1.0"
+dependencies = [
+ "rest-rs-error",
+ "serde",
 ]
 
 [[package]]

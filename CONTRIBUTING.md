@@ -19,9 +19,28 @@ cargo test --workspace --all-features
 
 | Crate | What it is |
 |---|---|
-| `crates/rest-rs-http` | The HTTP core: router, request/response, middleware, server. No macros, no DI |
+| `crates/rest-rs-http` | The HTTP core: puts the crates below together. No macros, no DI |
+| `crates/rest-rs-error` | The error type, nothing else |
+| `crates/rest-rs-http-types` | Request, response, cookies, multipart, body streams |
+| `crates/rest-rs-router` | Router, `App`, `Next` |
+| `crates/rest-rs-server` | Connections, timeouts, TLS, graceful shutdown |
+| `crates/rest-rs-middleware` | Ready-made middleware, one module each |
+| `crates/rest-rs-trace` | W3C trace context |
+| `crates/rest-rs-metrics` | Prometheus metrics |
+| `crates/rest-rs-files` | Static files |
+| `crates/rest-rs-sse` | Server-sent events |
+| `crates/rest-rs-ws` | WebSockets |
+| `crates/rest-rs-tower` | tower layers as middleware |
 | `crates/rest-rs-macros` | The attribute and derive macros |
-| `crates/rest-rs` | The framework: modules, DI, controllers, AOP, validation, OpenAPI |
+| `crates/rest-rs` | The framework: modules, controllers, guards, `Application`; puts the crates below together |
+| `crates/rest-rs-di` | Dependency injection: container, wiring traits, lifecycle |
+| `crates/rest-rs-aop` | Aspects and retries |
+| `crates/rest-rs-validation` | Validation rules and errors |
+| `crates/rest-rs-openapi` | Schemas and the OpenAPI document |
+| `crates/rest-rs-auth` | JWT, sessions, JWKS verification |
+| `crates/rest-rs-cache` | Cache and its store trait |
+| `crates/rest-rs-db` | sqlx pool and transactions |
+| `crates/rest-rs-schedule` | Interval and cron jobs |
 | `crates/rest-rs-redis` | Redis: sessions, rate limiting, locks, cache |
 | `crates/rest-rs-client` | HTTP client for calling other services; JWKS download |
 | `crates/rest-rs-otel` | OpenTelemetry trace export |
@@ -29,6 +48,14 @@ cargo test --workspace --all-features
 | `crates/rest-rs-cli` | The `rest` command |
 | `examples/` | Applications that double as tests |
 | `docs/` | The guide (Korean) |
+
+Where does a change go?
+
+- Each crate has one job, stated in its `description`. If the change does not fit it, it belongs elsewhere.
+- Dependencies point one way: a crate never depends on `rest-rs-http` or `rest-rs`, which only assemble and re-export. (Documentation examples may use them, as a dev-dependency with a path and no version.)
+- What only sibling crates need across a crate boundary is `#[doc(hidden)]`; it is not public API.
+- A new crate goes into `[workspace.dependencies]`, `ci.yml` and, after everything it depends on, the list in `release.yml`.
+- A helper too small to deserve a crate (`health`, `env`, `page`) stays a module of the crate that assembles.
 
 ## Before you open a pull request
 

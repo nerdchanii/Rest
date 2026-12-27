@@ -1,0 +1,21 @@
+[package]
+name = "rest-rs-validation"
+description = "Input validation for Rest.rs: the Validate trait, its rules and the errors it reports."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
+
+[dependencies]
+rest-rs-error.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+# For the examples in the documentation. A path without a version, so that
+# publishing does not see a cycle.
+rest-rs = { path = "../rest-rs" }
+serde.workspace = true

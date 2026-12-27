@@ -1,0 +1,40 @@
+[package]
+name = "rest-rs-server"
+description = "The HTTP/1.1 and HTTP/2 server of Rest.rs: connections, timeouts, TLS and graceful shutdown."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
+
+[dependencies]
+rest-rs-error.workspace = true
+rest-rs-http-types.workspace = true
+rest-rs-router.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+rustls = { workspace = true, optional = true }
+tokio-rustls = { workspace = true, optional = true }
+rest-rs-crypto = { workspace = true, optional = true }
+
+[features]
+# HTTPS support: `rest_rs_server::tls`
+tls = ["dep:rustls", "dep:tokio-rustls", "dep:rest-rs-crypto"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dev-dependencies]
+# For the examples in the documentation. A path without a version, so that
+# publishing does not see a cycle.
+rest-rs-http = { path = "../rest-rs-http", features = ["tls"] }
+tokio.workspace = true

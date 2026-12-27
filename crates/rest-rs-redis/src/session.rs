@@ -1,8 +1,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use rest_rs::auth::SessionStore;
-use rest_rs::{async_trait, Container, Has, Injectable, Result};
+use async_trait::async_trait;
+use rest_rs_auth::SessionStore;
+use rest_rs_di::{Container, Has, Injectable};
+use rest_rs_error::Result;
 
 use crate::{failed, Redis};
 

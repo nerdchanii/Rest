@@ -1,0 +1,20 @@
+[package]
+name = "rest-rs-cache"
+description = "A cache for Rest.rs services: load once, keep for a while, never fail a request."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
+
+[dependencies]
+rest-rs-di.workspace = true
+rest-rs-error.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true

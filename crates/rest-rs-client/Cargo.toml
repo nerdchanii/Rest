@@ -12,8 +12,11 @@ readme = "README.md"
 
 [dependencies]
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls-no-provider"] }
+rest-rs-auth = { workspace = true, features = ["jwks"], optional = true }
 rest-rs-crypto.workspace = true
-rest-rs.workspace = true
+rest-rs-di.workspace = true
+rest-rs-error.workspace = true
+rest-rs-trace.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
@@ -21,7 +24,7 @@ tracing.workspace = true
 
 [features]
 # Download and refresh an identity provider's keys: `RemoteJwks`
-jwks = ["rest-rs/jwks"]
+jwks = ["dep:rest-rs-auth"]
 
 [package.metadata.docs.rs]
 all-features = true

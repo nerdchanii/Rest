@@ -47,8 +47,10 @@ use opentelemetry::{Context, KeyValue};
 use opentelemetry_otlp::{WithExportConfig, WithHttpConfig};
 use opentelemetry_sdk::trace::{Sampler, SdkTracer, SdkTracerProvider};
 use opentelemetry_sdk::Resource;
-use rest_rs::trace::{self, TraceContext};
-use rest_rs::{Error, Next, Request, Response, Result};
+use rest_rs_error::{Error, Result};
+use rest_rs_http_types::{Request, Response};
+use rest_rs_router::Next;
+use rest_rs_trace::{self as trace, TraceContext};
 use tracing::Instrument;
 
 pub use opentelemetry;

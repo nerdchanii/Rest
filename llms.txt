@@ -1,6 +1,6 @@
 # Rest.rs
 
-> A Rust backend framework in two layers: `rest-rs-http` (a small HTTP core, like Express/Fastify) and `rest-rs` (modules, compile-time checked dependency injection, controllers and AOP on top, like NestJS). The compiler checks the wiring; error messages say which attribute to add.
+> A Rust backend framework in two layers: `rest-rs-http` (a small HTTP core, like Express/Fastify) and `rest-rs` (modules, compile-time checked dependency injection, controllers and AOP on top, like NestJS). The compiler checks the wiring; error messages say which attribute to add. Both are assembled from single-purpose crates (listed in docs/02-architecture.md) and re-export them; applications depend on one of the two.
 
 Start with AGENTS.md: it has the rules and the patterns for writing code with this framework.
 

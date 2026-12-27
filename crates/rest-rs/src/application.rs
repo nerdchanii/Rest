@@ -2,10 +2,11 @@ use std::future::Future;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
+use rest_rs_di::LifecycleHook;
 use rest_rs_http::{App, Error, IntoResponse, Next, Request, Result, Router, Server};
 use tokio::net::ToSocketAddrs;
 
-use crate::container::LifecycleHook;
+use crate::openapi::Operation;
 use crate::{Container, Module};
 
 /// A fully wired application: every provider built, every route registered.
@@ -13,7 +14,7 @@ pub struct Application {
     router: Router,
     container: Container,
     hooks: Vec<LifecycleHook>,
-    operations: Vec<crate::openapi::Operation>,
+    operations: Vec<Operation>,
     configure_server: Box<dyn FnOnce(Server) -> Server + Send>,
 }
 
@@ -32,7 +33,7 @@ impl Application {
     /// This is how tests swap a real dependency for a fake one.
     pub fn builder<M: Module>() -> ApplicationBuilder<M> {
         ApplicationBuilder {
-            container: Container::new(),
+            container: Container::default(),
             module: PhantomData,
         }
     }
@@ -193,7 +194,7 @@ impl<M: Module> ApplicationBuilder<M> {
             )));
         }
         let hooks = self.container.take_hooks();
-        let operations = self.container.take_operations();
+        let operations = self.container.take_records::<Operation>();
         for (started, hook) in hooks.iter().enumerate() {
             if let Err(error) = hook.start().await {
                 // Providers that did start get to release what they opened.

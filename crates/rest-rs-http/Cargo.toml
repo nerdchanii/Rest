@@ -11,38 +11,28 @@ categories.workspace = true
 readme = "../../README.md"
 
 [dependencies]
-bytes.workspace = true
-flate2.workspace = true
-futures-util.workspace = true
+rest-rs-error.workspace = true
+rest-rs-files.workspace = true
+rest-rs-http-types.workspace = true
+rest-rs-metrics.workspace = true
+rest-rs-middleware.workspace = true
+rest-rs-router.workspace = true
+rest-rs-server.workspace = true
+rest-rs-sse.workspace = true
+rest-rs-tower = { workspace = true, optional = true }
+rest-rs-trace.workspace = true
+rest-rs-ws = { workspace = true, optional = true }
 http.workspace = true
-http-body-util.workspace = true
-httpdate.workspace = true
-hyper.workspace = true
-hyper-util.workspace = true
-matchit.workspace = true
-multer.workspace = true
-percent-encoding.workspace = true
-serde.workspace = true
 serde_json.workspace = true
-serde_urlencoded.workspace = true
-tokio.workspace = true
 tracing.workspace = true
-rustls = { workspace = true, optional = true }
-tokio-rustls = { workspace = true, optional = true }
-rest-rs-crypto = { workspace = true, optional = true }
-tokio-tungstenite = { workspace = true, optional = true }
-sync_wrapper = { workspace = true, optional = true }
-tower-layer = { workspace = true, optional = true }
-tower-service = { workspace = true, optional = true }
-http-body = { workspace = true, optional = true }
 
 [features]
 # WebSocket support: `rest_rs_http::ws`
-ws = ["dep:tokio-tungstenite"]
+ws = ["dep:rest-rs-ws"]
 # Use tower layers as middleware: `rest_rs_http::tower`
-tower = ["dep:tower-layer", "dep:tower-service", "dep:http-body", "dep:sync_wrapper"]
+tower = ["dep:rest-rs-tower"]
 # HTTPS support: `rest_rs_http::tls`
-tls = ["dep:rustls", "dep:tokio-rustls", "dep:rest-rs-crypto"]
+tls = ["rest-rs-server/tls"]
 
 [package.metadata.docs.rs]
 all-features = true
@@ -60,6 +50,8 @@ name = "tls"
 required-features = ["tls"]
 
 [dev-dependencies]
+bytes.workspace = true
+futures-util.workspace = true
 rcgen = "0.13"
 h2 = "0.4"
 http.workspace = true

@@ -21,7 +21,7 @@
 use http::StatusCode;
 use serde_json::{json, Map, Value};
 
-use crate::response::{IntoResponse, Response};
+use rest_rs_http_types::{IntoResponse, Response};
 
 /// The outcome of a set of named checks.
 #[derive(Debug, Default)]

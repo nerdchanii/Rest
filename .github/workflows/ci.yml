@@ -62,6 +62,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Every feature builds on its own
         run: |
+          for crate in error http-types trace router server middleware metrics files sse ws tower \
+            di aop validation openapi cache schedule db auth; do
+            cargo check -p "rest-rs-$crate"
+          done
+          cargo check -p rest-rs-server --features tls
+          cargo check -p rest-rs-auth --features jwks
           for features in "" ws tls tower; do
             cargo check -p rest-rs-http --all-targets --features "$features"
           done
@@ -79,7 +85,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Every crate builds from what would be published
-        run: cargo package -p rest-rs-crypto -p rest-rs-http -p rest-rs-macros -p rest-rs -p rest-rs-redis -p rest-rs-client -p rest-rs-otel -p rest-rs-cli
+        run: |
+          cargo package \
+            -p rest-rs-crypto -p rest-rs-error -p rest-rs-trace -p rest-rs-http-types -p rest-rs-router \
+            -p rest-rs-server -p rest-rs-middleware -p rest-rs-metrics -p rest-rs-files -p rest-rs-sse \
+            -p rest-rs-ws -p rest-rs-tower -p rest-rs-http -p rest-rs-macros -p rest-rs-di \
+            -p rest-rs-aop -p rest-rs-validation -p rest-rs-openapi -p rest-rs-cache -p rest-rs-schedule \
+            -p rest-rs-db -p rest-rs-auth -p rest-rs -p rest-rs-redis -p rest-rs-client \
+            -p rest-rs-otel -p rest-rs-cli
 
   platforms:
     strategy:
@@ -93,7 +106,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Test the HTTP core, the framework and the TLS provider
-        run: cargo test -p rest-rs-crypto -p rest-rs-http -p rest-rs --all-features
+        shell: bash
+        run: |
+          cargo test --all-features \
+            -p rest-rs-crypto -p rest-rs-error -p rest-rs-trace -p rest-rs-http-types -p rest-rs-router \
+            -p rest-rs-server -p rest-rs-middleware -p rest-rs-metrics -p rest-rs-files -p rest-rs-sse \
+            -p rest-rs-ws -p rest-rs-tower -p rest-rs-http -p rest-rs-macros -p rest-rs-di \
+            -p rest-rs-aop -p rest-rs-validation -p rest-rs-openapi -p rest-rs-cache -p rest-rs-schedule \
+            -p rest-rs-db -p rest-rs-auth -p rest-rs
 
   dependencies:
     runs-on: ubuntu-latest

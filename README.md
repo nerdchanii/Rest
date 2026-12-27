@@ -195,6 +195,7 @@ error[E0277]: `Db` is not available in module `UserModule`
 |---|---|
 | `rest-rs-http` | HTTP 코어. 단독으로도 쓸 수 있음 |
 | `rest-rs` | 프레임워크 본체 |
+| 그 외 `crates/*` | 위 둘을 이루는, 한 가지 일만 하는 크레이트들. [목록과 의존 방향](docs/02-architecture.md) |
 | `rest-rs-cli` | `rest new`, `rest generate resource` — 프로젝트와 기능 코드 생성 |
 | `rest-rs-redis` | Redis: 인스턴스 간 세션 공유, 요청 수 제한, 락, 캐시 |
 | `rest-rs-client` | 다른 서비스를 부르는 HTTP 클라이언트: 기본 제한 시간, 추적 전달, 인증 서버 키(JWKS) 자동 갱신 |

@@ -4,6 +4,13 @@ All notable changes are listed here. Versions follow [semantic versioning](https
 
 ## Unreleased
 
+### One crate, one job
+
+- Changed: `rest-rs-http` and `rest-rs` are split into crates with a single purpose (`rest-rs-error`, `-http-types`, `-router`, `-server`, `-middleware`, `-trace`, `-metrics`, `-files`, `-sse`, `-ws`, `-tower`; `-di`, `-aop`, `-validation`, `-openapi`, `-auth`, `-cache`, `-db`, `-schedule`). Both re-export everything under the paths it had, so applications do not change.
+- Changed: log targets follow the crate that writes the line, e.g. `rest_rs_server` instead of `rest_rs_http::server`. A filter on `rest_rs_http` or `rest_rs::..` needs the new names.
+- Changed: `rest-rs-client`, `rest-rs-redis` and `rest-rs-otel` depend only on the parts they use, not on the whole framework.
+- Added: `Error::details()`.
+
 ### Ecosystem
 
 - Added: `rest-rs-crypto`, the rustls provider every TLS connection now uses: *ring* plus the post-quantum hybrid key exchange X25519MLKEM768, preferred when the peer supports it. No C toolchain is needed. ML-KEM comes from the RustCrypto `ml-kem` crate, which has not been independently audited; interoperability is tested against AWS-LC.
