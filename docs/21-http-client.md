@@ -105,6 +105,8 @@ let http = HttpClient::builder()
 | `max_response_bytes` | 10 MiB |
 | `base_url` | 없음 |
 
+- 사내 인증 기관이 서명한 서버는 `.trust_certificate_pem(pem)`으로 신뢰 목록에 추가합니다.
+- 상대 서버가 지원하면 양자내성 키 교환(X25519MLKEM768)을 씁니다([HTTPS](16-websocket-tls.md)).
 - 서비스마다 설정이 다르면 직접 만든 클라이언트를 감싸는 provider를 둡니다.
 
 ```rust

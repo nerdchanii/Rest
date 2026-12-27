@@ -106,10 +106,7 @@ impl TelemetryBuilder {
     /// malformed endpoint; a collector that cannot be reached is not an
     /// error here, since it may come up later.
     pub fn build(self) -> Result<Telemetry> {
-        // rustls marks *ring* as deprecated because it has no post-quantum
-        // key exchange; its replacement needs a C toolchain to build.
-        #[allow(deprecated)]
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        rest_rs_crypto::install_default();
         // Exports are sent from the exporter's own thread, which has no
         // async runtime: a blocking client. It must be made off the runtime
         // too.

@@ -43,6 +43,8 @@
 //!   URL's query string.
 //! * **A limit on response bodies** (10 MiB), so a misbehaving service
 //!   cannot fill this one's memory.
+//! * **Post-quantum key exchange** (X25519MLKEM768) with servers that
+//!   support it, through `rest-rs-crypto`.
 
 #![forbid(unsafe_code)]
 
@@ -75,6 +77,7 @@ pub struct HttpClientBuilder {
     base_url: Option<String>,
     user_agent: String,
     max_response_bytes: usize,
+    trusted: Vec<Vec<u8>>,
 }
 
 impl Default for HttpClientBuilder {
@@ -85,6 +88,7 @@ impl Default for HttpClientBuilder {
             base_url: None,
             user_agent: concat!("rest-rs-client/", env!("CARGO_PKG_VERSION")).to_owned(),
             max_response_bytes: 10 * 1024 * 1024,
+            trusted: Vec::new(),
         }
     }
 }
@@ -124,15 +128,32 @@ impl HttpClientBuilder {
         self
     }
 
+    /// Also trust the certificates in this PEM text, on top of the
+    /// system's: for services signed by your organization's own
+    /// certificate authority.
+    pub fn trust_certificate_pem(mut self, pem: impl AsRef<[u8]>) -> Self {
+        self.trusted.push(pem.as_ref().to_vec());
+        self
+    }
+
     pub fn build(self) -> Result<HttpClient> {
-        // TLS needs a cryptography provider; another part of the
-        // application may already have chosen one.
-        // rustls marks *ring* as deprecated because it has no post-quantum
-        // key exchange; its replacement needs a C toolchain to build. See
-        // docs/16.
-        #[allow(deprecated)]
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        // TLS needs a cryptography provider. Ours offers post-quantum key
+        // exchange; another part of the application may already have
+        // chosen a different one, which is then used.
+        rest_rs_crypto::install_default();
+        let mut trusted = Vec::new();
+        for pem in &self.trusted {
+            trusted.extend(reqwest::Certificate::from_pem_bundle(pem).map_err(|e| {
+                Error::internal(format!("a trusted certificate cannot be read: {e}"))
+            })?);
+        }
+        if self.trusted.len() > trusted.len() {
+            return Err(Error::internal(
+                "a trusted certificate cannot be read: no certificate in the PEM text",
+            ));
+        }
         let inner = reqwest::Client::builder()
+            .tls_certs_merge(trusted)
             .timeout(self.timeout)
             .connect_timeout(self.connect_timeout)
             .user_agent(self.user_agent)

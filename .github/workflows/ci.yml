@@ -79,7 +79,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Every crate builds from what would be published
-        run: cargo package -p rest-rs-http -p rest-rs-macros -p rest-rs -p rest-rs-redis -p rest-rs-client -p rest-rs-otel -p rest-rs-cli
+        run: cargo package -p rest-rs-crypto -p rest-rs-http -p rest-rs-macros -p rest-rs -p rest-rs-redis -p rest-rs-client -p rest-rs-otel -p rest-rs-cli
 
   platforms:
     strategy:
@@ -92,8 +92,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Test the HTTP core and the framework
-        run: cargo test -p rest-rs-http -p rest-rs --all-features
+      - name: Test the HTTP core, the framework and the TLS provider
+        run: cargo test -p rest-rs-crypto -p rest-rs-http -p rest-rs --all-features
 
   dependencies:
     runs-on: ubuntu-latest

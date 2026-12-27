@@ -1,0 +1,23 @@
+[package]
+name = "rest-rs-crypto"
+description = "The TLS cryptography used by Rest.rs: a rustls provider built on ring, with post-quantum hybrid key exchange (X25519MLKEM768) and no C toolchain needed."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["tls", "rustls", "post-quantum", "ml-kem", "cryptography"]
+categories = ["cryptography", "network-programming"]
+readme = "README.md"
+
+[dependencies]
+ml-kem = { version = "0.3", features = ["getrandom", "zeroize"] }
+rustls.workspace = true
+ring.workspace = true
+
+[dev-dependencies]
+rcgen = "0.13"
+
+# The other implementation to test against needs a C toolchain.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustls = { workspace = true, features = ["aws_lc_rs", "prefer-post-quantum"] }

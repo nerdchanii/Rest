@@ -26,6 +26,6 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
-          for crate in rest-rs-http rest-rs-macros rest-rs rest-rs-redis rest-rs-client rest-rs-otel rest-rs-cli; do
+          for crate in rest-rs-crypto rest-rs-http rest-rs-macros rest-rs rest-rs-redis rest-rs-client rest-rs-otel rest-rs-cli; do
             cargo publish -p "$crate"
           done

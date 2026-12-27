@@ -199,6 +199,7 @@ error[E0277]: `Db` is not available in module `UserModule`
 | `rest-rs-redis` | Redis: 인스턴스 간 세션 공유, 요청 수 제한, 락, 캐시 |
 | `rest-rs-client` | 다른 서비스를 부르는 HTTP 클라이언트: 기본 제한 시간, 추적 전달, 인증 서버 키(JWKS) 자동 갱신 |
 | `rest-rs-otel` | OpenTelemetry: 요청별 스팬을 Jaeger·Tempo·Datadog 등으로 전송 |
+| `rest-rs-crypto` | TLS 암호 provider: 양자내성 하이브리드 키 교환(X25519MLKEM768), C 툴체인 불필요 |
 
 ```bash
 cargo install --git https://github.com/nerdchanii/rest rest-rs-cli

@@ -53,10 +53,9 @@ impl TlsConfig {
         let key = PrivateKeyDer::from_pem_slice(key)
             .map_err(|e| Error::internal(format!("invalid private key PEM: {e}")))?;
 
-        // `ring` builds everywhere without a C toolchain setup. rustls marks it
-        // deprecated because it has no post-quantum key exchange.
-        #[allow(deprecated)]
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        // Post-quantum hybrid key exchange first, classical as the fallback,
+        // and no C toolchain needed to build.
+        let provider = Arc::new(rest_rs_crypto::provider());
         let mut config = rustls::ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .map_err(|e| Error::internal(format!("TLS setup failed: {e}")))?

@@ -16,7 +16,7 @@ opentelemetry_sdk = { version = "0.33", default-features = false, features = ["t
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider"] }
 rest-rs.workspace = true
-rustls.workspace = true
+rest-rs-crypto.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 

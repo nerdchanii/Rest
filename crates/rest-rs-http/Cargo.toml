@@ -29,6 +29,7 @@ tokio.workspace = true
 tracing.workspace = true
 rustls = { workspace = true, optional = true }
 tokio-rustls = { workspace = true, optional = true }
+rest-rs-crypto = { workspace = true, optional = true }
 tokio-tungstenite = { workspace = true, optional = true }
 sync_wrapper = { workspace = true, optional = true }
 tower-layer = { workspace = true, optional = true }
@@ -41,7 +42,7 @@ ws = ["dep:tokio-tungstenite"]
 # Use tower layers as middleware: `rest_rs_http::tower`
 tower = ["dep:tower-layer", "dep:tower-service", "dep:http-body", "dep:sync_wrapper"]
 # HTTPS support: `rest_rs_http::tls`
-tls = ["dep:rustls", "dep:tokio-rustls"]
+tls = ["dep:rustls", "dep:tokio-rustls", "dep:rest-rs-crypto"]
 
 [package.metadata.docs.rs]
 all-features = true
@@ -66,6 +67,7 @@ tower = { version = "0.5", features = ["limit", "timeout", "util"] }
 tower-http = { version = "0.6", features = ["set-header", "compression-gzip"] }
 rustls.workspace = true
 tokio-rustls.workspace = true
+rest-rs-crypto.workspace = true
 tokio-tungstenite = { workspace = true, features = ["connect"] }
 flate2.workspace = true
 serde_json.workspace = true

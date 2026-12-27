@@ -25,6 +25,7 @@ cargo test --workspace --all-features
 | `crates/rest-rs-redis` | Redis: sessions, rate limiting, locks, cache |
 | `crates/rest-rs-client` | HTTP client for calling other services; JWKS download |
 | `crates/rest-rs-otel` | OpenTelemetry trace export |
+| `crates/rest-rs-crypto` | The rustls provider: ring plus post-quantum hybrid key exchange |
 | `crates/rest-rs-cli` | The `rest` command |
 | `examples/` | Applications that double as tests |
 | `docs/` | The guide (Korean) |

@@ -8,6 +8,7 @@
 | `rest-rs-redis` | 여러 인스턴스가 공유하는 세션, 요청 수 제한, 락, 캐시 |
 | `rest-rs-client` | 다른 서비스를 부르는 HTTP 클라이언트, 인증 서버 키 자동 갱신 → [문서](21-http-client.md) |
 | `rest-rs-otel` | OpenTelemetry 추적 내보내기 → [문서](22-opentelemetry.md) |
+| `rest-rs-crypto` | TLS 암호 provider: 양자내성 하이브리드 키 교환 → [문서](16-websocket-tls.md) |
 
 ### 무엇을 붙일 때 무엇을 쓰나
 

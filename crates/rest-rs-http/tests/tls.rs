@@ -43,11 +43,17 @@ async fn start() -> Running {
 }
 
 fn connector(trusted: &CertificateDer<'static>, alpn: &[&[u8]]) -> TlsConnector {
+    connector_with(rest_rs_crypto::provider(), trusted, alpn)
+}
+
+fn connector_with(
+    provider: rustls::crypto::CryptoProvider,
+    trusted: &CertificateDer<'static>,
+    alpn: &[&[u8]],
+) -> TlsConnector {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(trusted.clone()).unwrap();
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut config = rustls::ClientConfig::builder_with_provider(provider)
+    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_root_certificates(roots)
@@ -160,4 +166,42 @@ async fn websockets_over_tls_refuse_unencrypted_pages_of_the_same_host() {
     assert!(plain.starts_with("HTTP/1.1 403"), "{plain}");
     let encrypted = handshake("https://localhost").await;
     assert!(encrypted.starts_with("HTTP/1.1 101"), "{encrypted}");
+}
+
+#[tokio::test]
+async fn key_exchange_is_post_quantum_with_a_capable_client_and_classical_otherwise() {
+    use rustls::NamedGroup;
+
+    let server = start().await;
+    let name = ServerName::try_from("localhost").unwrap();
+    let group_with = |provider: rustls::crypto::CryptoProvider| {
+        let (server, name) = (&server, name.clone());
+        async move {
+            let tcp = tokio::net::TcpStream::connect(server.addr).await.unwrap();
+            let mut tls = connector_with(provider, &server.certificate, &[b"http/1.1"])
+                .connect(name, tcp)
+                .await
+                .unwrap();
+            // The connection carries a request, not only a handshake.
+            tls.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            let mut response = Vec::new();
+            tls.read_to_end(&mut response).await.unwrap();
+            assert!(String::from_utf8_lossy(&response).ends_with("over tls"));
+            tls.get_ref()
+                .1
+                .negotiated_key_exchange_group()
+                .unwrap()
+                .name()
+        }
+    };
+
+    assert_eq!(
+        group_with(rest_rs_crypto::provider()).await,
+        NamedGroup::X25519MLKEM768
+    );
+    // A client that has never heard of it is served as before.
+    let classical = group_with(rest_rs_crypto::classical_provider()).await;
+    assert!(!classical.post_quantum_secure(), "{classical:?}");
 }
