@@ -1,0 +1,19 @@
+[package]
+name = "rest-rs-openapi"
+description = "OpenAPI 3.1 documents for Rest.rs: schemas of types and the description of routes."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
+
+[dependencies]
+serde_json.workspace = true
+
+[dev-dependencies]
+# For the examples in the documentation. A path without a version, so that
+# publishing does not see a cycle.
+rest-rs = { path = "../rest-rs" }

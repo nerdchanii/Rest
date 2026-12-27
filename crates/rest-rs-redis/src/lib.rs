@@ -35,7 +35,8 @@ mod rate_limit;
 mod session;
 
 use redis::aio::ConnectionManager;
-use rest_rs::{Container, Error, Has, Injectable, Result};
+use rest_rs_di::{Container, Has, Injectable};
+use rest_rs_error::{Error, Result};
 
 pub use cache::RedisCache;
 pub use lock::{Lock, RedisLock};

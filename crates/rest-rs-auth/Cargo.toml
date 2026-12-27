@@ -1,0 +1,38 @@
+[package]
+name = "rest-rs-auth"
+description = "Authentication building blocks for Rest.rs: JWT, server-side sessions, tokens from an identity provider."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
+
+[dependencies]
+rest-rs-di.workspace = true
+rest-rs-error.workspace = true
+rest-rs-http-types.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+hmac.workspace = true
+ring = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+
+[features]
+# Verify RS256/ES256 tokens from an identity provider: `JwtVerifier`
+jwks = ["dep:ring"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dev-dependencies]
+# For the examples in the documentation. A path without a version, so that
+# publishing does not see a cycle.
+rest-rs = { path = "../rest-rs", features = ["jwks"] }
+serde.workspace = true

@@ -551,7 +551,7 @@ fn expand_route(
         #(#conditions)*
         {
             let __this = __this.clone();
-            __container.add_operation(::rest_rs::openapi::Operation {
+            __container.record(::rest_rs::openapi::Operation {
                 method: #method_name,
                 path: #path,
                 id: #operation_id,

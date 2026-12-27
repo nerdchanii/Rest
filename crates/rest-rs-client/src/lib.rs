@@ -53,7 +53,9 @@ mod jwks;
 
 use std::time::Duration;
 
-use rest_rs::{Container, Error, Injectable, Result, StatusCode};
+use reqwest::StatusCode;
+use rest_rs_di::{Container, Injectable};
+use rest_rs_error::{Error, Result};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
@@ -282,7 +284,7 @@ impl RequestBuilder {
     /// (`504`) or a failed connection (`502`).
     pub async fn send(mut self) -> Result<Response> {
         // The other service continues this request's trace.
-        if let Some(trace) = rest_rs::trace::current() {
+        if let Some(trace) = rest_rs_trace::current() {
             self.inner = self.inner.header("traceparent", trace.header());
         }
         let started = std::time::Instant::now();

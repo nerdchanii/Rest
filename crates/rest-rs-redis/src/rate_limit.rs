@@ -1,9 +1,10 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use rest_rs::http::{header, HeaderValue};
-use rest_rs::middleware::RateLimit;
-use rest_rs::{Error, IntoResponse, Next, Request, Response, StatusCode};
+use rest_rs_error::Error;
+use rest_rs_http_types::{header, HeaderValue, IntoResponse, Request, Response, StatusCode};
+use rest_rs_middleware::RateLimit;
+use rest_rs_router::Next;
 
 use crate::Redis;
 
@@ -22,7 +23,7 @@ end
 return {count, left}
 "#;
 
-/// Like [`rest_rs::middleware::rate_limit`], with the counts in Redis: all
+/// Like [`rest_rs_middleware::rate_limit`], with the counts in Redis: all
 /// instances share one budget per client.
 ///
 /// ```no_run

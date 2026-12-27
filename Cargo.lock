@@ -1668,15 +1668,60 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "futures-util",
- "getrandom 0.3.4",
- "hmac",
+ "rest-rs-aop",
+ "rest-rs-auth",
+ "rest-rs-cache",
+ "rest-rs-db",
+ "rest-rs-di",
  "rest-rs-http",
  "rest-rs-macros",
+ "rest-rs-openapi",
+ "rest-rs-schedule",
+ "rest-rs-validation",
+ "ring",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+]
+
+[[package]]
+name = "rest-rs-aop"
+version = "0.1.0"
+dependencies = [
+ "rest-rs",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "rest-rs-auth"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "getrandom 0.3.4",
+ "hmac",
+ "rest-rs",
+ "rest-rs-di",
+ "rest-rs-error",
+ "rest-rs-http-types",
  "ring",
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "sqlx",
+ "tokio",
+]
+
+[[package]]
+name = "rest-rs-cache"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "rest-rs-di",
+ "rest-rs-error",
+ "serde",
+ "serde_json",
  "tokio",
  "tracing",
 ]
@@ -1693,7 +1738,11 @@ dependencies = [
  "rcgen",
  "reqwest",
  "rest-rs",
+ "rest-rs-auth",
  "rest-rs-crypto",
+ "rest-rs-di",
+ "rest-rs-error",
+ "rest-rs-trace",
  "ring",
  "rustls",
  "serde",
@@ -1713,6 +1762,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "rest-rs-db"
+version = "0.1.0"
+dependencies = [
+ "rest-rs-di",
+ "rest-rs-error",
+ "sqlx",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "rest-rs-di"
+version = "0.1.0"
+dependencies = [
+ "rest-rs",
+ "rest-rs-error",
+]
+
+[[package]]
+name = "rest-rs-error"
+version = "0.1.0"
+dependencies = [
+ "http",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "rest-rs-files"
+version = "0.1.0"
+dependencies = [
+ "http",
+ "httpdate",
+ "rest-rs-error",
+ "rest-rs-http",
+ "rest-rs-http-types",
+ "tokio",
+]
+
+[[package]]
 name = "rest-rs-http"
 version = "0.1.0"
 dependencies = [
@@ -1721,28 +1810,47 @@ dependencies = [
  "futures-util",
  "h2",
  "http",
- "http-body",
- "http-body-util",
- "httpdate",
- "hyper",
- "hyper-util",
- "matchit",
- "multer",
- "percent-encoding",
  "rcgen",
  "rest-rs-crypto",
+ "rest-rs-error",
+ "rest-rs-files",
+ "rest-rs-http-types",
+ "rest-rs-metrics",
+ "rest-rs-middleware",
+ "rest-rs-router",
+ "rest-rs-server",
+ "rest-rs-sse",
+ "rest-rs-tower",
+ "rest-rs-trace",
+ "rest-rs-ws",
  "rustls",
  "serde",
  "serde_json",
- "serde_urlencoded",
- "sync_wrapper",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
  "tower",
  "tower-http",
- "tower-layer",
- "tower-service",
+ "tracing",
+]
+
+[[package]]
+name = "rest-rs-http-types"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http",
+ "http-body-util",
+ "hyper",
+ "multer",
+ "percent-encoding",
+ "rest-rs-error",
+ "rest-rs-http",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "tokio",
  "tracing",
 ]
 
@@ -1753,6 +1861,40 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "rest-rs-metrics"
+version = "0.1.0"
+dependencies = [
+ "http",
+ "rest-rs-http",
+ "rest-rs-http-types",
+ "rest-rs-router",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "rest-rs-middleware"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "http",
+ "rest-rs-http",
+ "rest-rs-http-types",
+ "rest-rs-router",
+ "rest-rs-trace",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "rest-rs-openapi"
+version = "0.1.0"
+dependencies = [
+ "rest-rs",
+ "serde_json",
 ]
 
 [[package]]
@@ -1768,6 +1910,10 @@ dependencies = [
  "rest-rs",
  "rest-rs-client",
  "rest-rs-crypto",
+ "rest-rs-error",
+ "rest-rs-http-types",
+ "rest-rs-router",
+ "rest-rs-trace",
  "serde_json",
  "tokio",
  "tracing",
@@ -1777,11 +1923,138 @@ dependencies = [
 name = "rest-rs-redis"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "getrandom 0.3.4",
  "redis",
  "rest-rs",
+ "rest-rs-auth",
+ "rest-rs-cache",
+ "rest-rs-di",
+ "rest-rs-error",
+ "rest-rs-http-types",
+ "rest-rs-middleware",
+ "rest-rs-router",
  "serde",
  "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "rest-rs-router"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http",
+ "matchit",
+ "percent-encoding",
+ "rest-rs-error",
+ "rest-rs-http",
+ "rest-rs-http-types",
+ "tokio",
+]
+
+[[package]]
+name = "rest-rs-schedule"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "rest-rs",
+ "rest-rs-di",
+ "rest-rs-error",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "rest-rs-server"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rest-rs-crypto",
+ "rest-rs-error",
+ "rest-rs-http",
+ "rest-rs-http-types",
+ "rest-rs-router",
+ "rustls",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+]
+
+[[package]]
+name = "rest-rs-sse"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http",
+ "rest-rs-error",
+ "rest-rs-http",
+ "rest-rs-http-types",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "rest-rs-tower"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http",
+ "http-body",
+ "http-body-util",
+ "hyper",
+ "rest-rs-error",
+ "rest-rs-http",
+ "rest-rs-http-types",
+ "rest-rs-router",
+ "sync_wrapper",
+ "tokio",
+ "tower-layer",
+ "tower-service",
+]
+
+[[package]]
+name = "rest-rs-trace"
+version = "0.1.0"
+dependencies = [
+ "rest-rs-http",
+ "tokio",
+]
+
+[[package]]
+name = "rest-rs-validation"
+version = "0.1.0"
+dependencies = [
+ "rest-rs",
+ "rest-rs-error",
+ "serde",
+]
+
+[[package]]
+name = "rest-rs-ws"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http",
+ "hyper",
+ "hyper-util",
+ "rest-rs-error",
+ "rest-rs-http",
+ "rest-rs-http-types",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
  "tracing",
 ]
 

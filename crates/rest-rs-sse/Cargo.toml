@@ -1,0 +1,27 @@
+[package]
+name = "rest-rs-sse"
+description = "Server-sent events for Rest.rs: a response that pushes events to the client."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
+
+[dependencies]
+rest-rs-error.workspace = true
+rest-rs-http-types.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+http.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+# For the examples in the documentation. A path without a version, so that
+# publishing does not see a cycle.
+rest-rs-http = { path = "../rest-rs-http" }
+tokio.workspace = true

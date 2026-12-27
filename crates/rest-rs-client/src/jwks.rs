@@ -1,8 +1,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use rest_rs::auth::JwtVerifier;
-use rest_rs::Result;
+use rest_rs_auth::JwtVerifier;
+use rest_rs_error::{Error, Result};
 
 use crate::HttpClient;
 
@@ -54,7 +54,7 @@ impl RemoteJwks {
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '/']))
             });
         if !self.url.starts_with("https://") && !local {
-            return Err(rest_rs::Error::internal(
+            return Err(Error::internal(
                 "the JWKS address must be https:// (keys fetched over plain HTTP can be replaced in transit)",
             ));
         }

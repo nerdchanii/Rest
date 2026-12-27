@@ -1,0 +1,18 @@
+[package]
+name = "rest-rs-db"
+description = "Database access and transactions for Rest.rs on top of sqlx."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
+
+[dependencies]
+rest-rs-di.workspace = true
+rest-rs-error.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true

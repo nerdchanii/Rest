@@ -1,7 +1,9 @@
 use std::time::Duration;
 
-use rest_rs::cache::CacheStore;
-use rest_rs::{async_trait, Container, Has, Injectable, Result};
+use async_trait::async_trait;
+use rest_rs_cache::CacheStore;
+use rest_rs_di::{Container, Has, Injectable};
+use rest_rs_error::Result;
 
 use crate::{failed, Redis};
 

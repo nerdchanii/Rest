@@ -127,8 +127,10 @@ rest generate resource product
 ## 이 저장소 자체를 수정할 때
 
 - 공개 API를 바꾸면 `docs/`와 해당 rustdoc을 함께 고친다.
+- 크레이트 하나는 한 가지 일만 한다. 어디에 둘지는 `docs/02-architecture.md`의 표를 본다. `rest-rs-http`와 `rest-rs`는 조립하고 다시 내보내기만 한다.
+- 작은 크레이트는 `rest-rs-http`나 `rest-rs`에 의존하지 않는다(문서 예제용 dev-dependency는 버전 없이 경로만 적는다).
 - 매크로가 생성하는 코드는 `::rest_rs::` 절대 경로를 쓴다.
-- 새 기능에는 `crates/rest-rs/tests/` 또는 `crates/rest-rs-http/tests/`에 테스트를 추가한다.
+- 새 기능에는 `crates/rest-rs/tests/` 또는 `crates/rest-rs-http/tests/`에 테스트를 추가한다. 공개 경로로 검사하기 위해서다.
 - 에러 메시지는 "무엇이 문제인지"와 "어떻게 고치는지"를 함께 적는다.
 - 버그를 고칠 때는 고치기 전에 실패하는 테스트를 먼저 추가한다(`tests/regressions.rs` 참고).
 - 사용자에게 보이는 변경은 `CHANGELOG.md`에 한 줄 적는다.

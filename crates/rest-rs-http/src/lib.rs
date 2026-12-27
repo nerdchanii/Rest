@@ -20,41 +20,44 @@
 //!     serve("127.0.0.1:3000", app).await
 //! }
 //! ```
+//!
+//! This crate is where the parts come together. Each part is a crate with one
+//! job, re-exported here:
+//!
+//! | here | crate |
+//! |---|---|
+//! | [`Error`], [`Result`] | `rest-rs-error` |
+//! | [`Request`], [`Response`], [`Cookie`], [`multipart`], [`stream`], [`blocking`](blocking()) | `rest-rs-http-types` |
+//! | [`Router`], [`App`], [`Next`] | `rest-rs-router` |
+//! | [`Server`], [`serve`], `tls` | `rest-rs-server` |
+//! | [`middleware`] | `rest-rs-middleware` |
+//! | [`trace`] | `rest-rs-trace` |
+//! | [`metrics`] | `rest-rs-metrics` |
+//! | [`files`] | `rest-rs-files` |
+//! | [`sse`] | `rest-rs-sse` |
+//! | `ws` | `rest-rs-ws` |
+//! | `tower` | `rest-rs-tower` |
 
 #![forbid(unsafe_code)]
 
-mod blocking;
-mod cookie;
-mod error;
-pub mod files;
 pub mod health;
-pub mod metrics;
-pub mod middleware;
-pub mod multipart;
-mod request;
-mod response;
-mod router;
-mod server;
-pub mod sse;
-pub mod stream;
+
+pub use rest_rs_error::{Error, Result};
+pub use rest_rs_files as files;
+pub use rest_rs_http_types::{
+    blocking, header, multipart, stream, try_blocking, BoxFuture, Bytes, Cookie, HeaderMap,
+    HeaderName, HeaderValue, IntoResponse, Json, MatchedRoute, Method, Request, Response, SameSite,
+    StatusCode, Uri,
+};
+pub use rest_rs_metrics as metrics;
+pub use rest_rs_middleware as middleware;
+pub use rest_rs_router::{App, Next, Router};
 #[cfg(feature = "tls")]
-pub mod tls;
+pub use rest_rs_server::tls;
+pub use rest_rs_server::{serve, serve_with_shutdown, Server};
+pub use rest_rs_sse as sse;
 #[cfg(feature = "tower")]
-pub mod tower;
-pub mod trace;
+pub use rest_rs_tower as tower;
+pub use rest_rs_trace as trace;
 #[cfg(feature = "ws")]
-pub mod ws;
-
-pub use blocking::{blocking, try_blocking};
-pub use cookie::{Cookie, SameSite};
-pub use error::{Error, Result};
-pub use request::{MatchedRoute, Request};
-pub use response::{IntoResponse, Json, Response};
-pub use router::{App, Next, Router};
-pub use server::{serve, serve_with_shutdown, Server};
-
-pub use bytes::Bytes;
-pub use http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
-
-/// A boxed, sendable future.
-pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+pub use rest_rs_ws as ws;

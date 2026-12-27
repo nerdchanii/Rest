@@ -1,6 +1,8 @@
 # 아키텍처
 
-## 두 크레이트
+## 크레이트 구성
+
+애플리케이션이 직접 쓰는 것은 둘 중 하나입니다.
 
 | 크레이트 | 역할 | 비유 |
 |---|---|---|
@@ -9,6 +11,53 @@
 
 - `rest-rs`는 `rest-rs-http` 위에서 동작합니다.
 - `rest-rs-http`만 단독으로 쓸 수 있습니다. ([코어 라이브러리](10-http-core.md))
+- 둘은 조립을 맡습니다. 기능은 한 가지 일만 하는 작은 크레이트에 있고, 두 크레이트가 다시 내보냅니다.
+- 그래서 앱은 `rest_rs::cache`, `rest_rs::middleware`처럼 쓰면 됩니다. 아래 크레이트를 직접 적을 필요가 없습니다.
+
+### `rest-rs-http`가 모으는 것
+
+| 크레이트 | 하는 일 |
+|---|---|
+| `rest-rs-error` | 에러 타입 하나 (`Error`, `Result`) |
+| `rest-rs-http-types` | 요청, 응답, 쿠키, 업로드, 본문 스트림 |
+| `rest-rs-router` | 경로를 핸들러에 연결하고 미들웨어를 실행 |
+| `rest-rs-server` | 연결 수락, 제한 시간, TLS, 정상 종료 |
+| `rest-rs-middleware` | 기본 제공 미들웨어 (CORS, 압축, 요청 수 제한 등) |
+| `rest-rs-trace` | 추적 id (`traceparent`) |
+| `rest-rs-metrics` | Prometheus 지표 |
+| `rest-rs-files` | 정적 파일 |
+| `rest-rs-sse` | 서버 전송 이벤트 |
+| `rest-rs-ws` | WebSocket (`ws`) |
+| `rest-rs-tower` | tower 레이어 연결 (`tower`) |
+
+### `rest-rs`가 모으는 것
+
+| 크레이트 | 하는 일 |
+|---|---|
+| `rest-rs-di` | 의존성 주입: `Container`, `Has`, `Injectable`, `Lifecycle` |
+| `rest-rs-aop` | 애스펙트, 재시도 |
+| `rest-rs-validation` | 입력 검증 규칙 |
+| `rest-rs-openapi` | 스키마와 OpenAPI 문서 |
+| `rest-rs-auth` | JWT, 세션 (`auth`, `jwks`) |
+| `rest-rs-cache` | 캐시 |
+| `rest-rs-db` | DB 연결과 트랜잭션 (`sqlx`) |
+| `rest-rs-schedule` | 예약 작업, cron |
+| `rest-rs-macros` | 속성·derive 매크로 |
+
+### 크레이트 사이의 의존 방향
+
+```text
+rest-rs ──► di, aop, validation, openapi, auth, cache, db, schedule
+   │
+   ▼
+rest-rs-http ──► server, middleware, metrics, tower ──► router ──► http-types ──► error
+             └─► files, sse, ws ─────────────────────────────────► http-types ──► error
+```
+
+- 화살표는 한 방향입니다. 아래 크레이트는 위 크레이트를 모릅니다.
+- `di`, `validation`, `cache`, `db`, `schedule`은 요청·응답·서버를 모릅니다. `error`만 압니다. (`cache`, `db`, `schedule`은 `di`도 씁니다.)
+- `aop`와 `openapi`는 이 저장소의 다른 크레이트에 의존하지 않습니다.
+- 라이브러리를 만들 때는 필요한 작은 크레이트만 의존하세요. `rest-rs-client`가 그 예입니다.
 
 ## 계층
 

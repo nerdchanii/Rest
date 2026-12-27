@@ -1,0 +1,19 @@
+[package]
+name = "rest-rs-di"
+description = "Compile-time checked dependency injection for Rest.rs: providers, the traits that wire them, lifecycle hooks. No HTTP."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
+
+[dependencies]
+rest-rs-error.workspace = true
+
+[dev-dependencies]
+# For the examples in the documentation. A path without a version, so that
+# publishing does not see a cycle.
+rest-rs = { path = "../rest-rs" }

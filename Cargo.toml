@@ -12,7 +12,26 @@ keywords = ["http", "web", "framework", "async", "di"]
 categories = ["web-programming::http-server", "asynchronous"]
 
 [workspace.dependencies]
+rest-rs-error = { path = "crates/rest-rs-error", version = "0.1.0" }
+rest-rs-http-types = { path = "crates/rest-rs-http-types", version = "0.1.0" }
+rest-rs-trace = { path = "crates/rest-rs-trace", version = "0.1.0" }
+rest-rs-router = { path = "crates/rest-rs-router", version = "0.1.0" }
+rest-rs-server = { path = "crates/rest-rs-server", version = "0.1.0" }
+rest-rs-middleware = { path = "crates/rest-rs-middleware", version = "0.1.0" }
+rest-rs-metrics = { path = "crates/rest-rs-metrics", version = "0.1.0" }
+rest-rs-files = { path = "crates/rest-rs-files", version = "0.1.0" }
+rest-rs-sse = { path = "crates/rest-rs-sse", version = "0.1.0" }
+rest-rs-ws = { path = "crates/rest-rs-ws", version = "0.1.0" }
+rest-rs-tower = { path = "crates/rest-rs-tower", version = "0.1.0" }
 rest-rs-http = { path = "crates/rest-rs-http", version = "0.1.0" }
+rest-rs-di = { path = "crates/rest-rs-di", version = "0.1.0" }
+rest-rs-aop = { path = "crates/rest-rs-aop", version = "0.1.0" }
+rest-rs-validation = { path = "crates/rest-rs-validation", version = "0.1.0" }
+rest-rs-openapi = { path = "crates/rest-rs-openapi", version = "0.1.0" }
+rest-rs-auth = { path = "crates/rest-rs-auth", version = "0.1.0" }
+rest-rs-cache = { path = "crates/rest-rs-cache", version = "0.1.0" }
+rest-rs-db = { path = "crates/rest-rs-db", version = "0.1.0" }
+rest-rs-schedule = { path = "crates/rest-rs-schedule", version = "0.1.0" }
 rest-rs-macros = { path = "crates/rest-rs-macros", version = "0.1.0" }
 rest-rs = { path = "crates/rest-rs", version = "0.1.0" }
 rest-rs-crypto = { path = "crates/rest-rs-crypto", version = "0.1.0" }

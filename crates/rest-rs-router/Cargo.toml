@@ -1,0 +1,26 @@
+[package]
+name = "rest-rs-router"
+description = "The router of Rest.rs: matches a request to a handler and runs the middleware around it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
+
+[dependencies]
+rest-rs-error.workspace = true
+rest-rs-http-types.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+http.workspace = true
+matchit.workspace = true
+percent-encoding.workspace = true
+
+[dev-dependencies]
+# For the examples in the documentation. A path without a version, so that
+# publishing does not see a cycle.
+rest-rs-http = { path = "../rest-rs-http" }
+tokio.workspace = true

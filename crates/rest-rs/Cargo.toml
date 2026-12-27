@@ -11,28 +11,28 @@ categories.workspace = true
 readme = "../../README.md"
 
 [dependencies]
-async-trait.workspace = true
-futures-util.workspace = true
+rest-rs-aop.workspace = true
+rest-rs-auth = { workspace = true, optional = true }
+rest-rs-cache.workspace = true
+rest-rs-db = { workspace = true, optional = true }
+rest-rs-di.workspace = true
 rest-rs-http.workspace = true
 rest-rs-macros.workspace = true
+rest-rs-openapi.workspace = true
+rest-rs-schedule.workspace = true
+rest-rs-validation.workspace = true
+async-trait.workspace = true
 serde.workspace = true
-tokio.workspace = true
-tracing.workspace = true
 serde_json.workspace = true
-base64 = { workspace = true, optional = true }
-getrandom = { workspace = true, optional = true }
-hmac = { workspace = true, optional = true }
-sha2 = { workspace = true, optional = true }
-ring = { workspace = true, optional = true }
-sqlx = { workspace = true, optional = true }
+tokio.workspace = true
 
 [features]
 # JWT (HS256) and server-side sessions: `rest_rs::auth`
-auth = ["dep:base64", "dep:getrandom", "dep:hmac", "dep:sha2"]
+auth = ["dep:rest-rs-auth"]
 # Verify RS256/ES256 tokens from an identity provider: `rest_rs::auth::JwtVerifier`
-jwks = ["auth", "dep:ring"]
+jwks = ["auth", "rest-rs-auth/jwks"]
 # Database access and transactions on top of sqlx: `rest_rs::db`
-sqlx = ["dep:sqlx"]
+sqlx = ["dep:rest-rs-db"]
 # WebSocket support: `rest_rs::ws`
 ws = ["rest-rs-http/ws"]
 # Use tower layers as middleware: `rest_rs::tower`

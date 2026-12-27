@@ -1,0 +1,16 @@
+[package]
+name = "rest-rs-error"
+description = "The one error type of Rest.rs, and nothing else: a status, a message for the client, a cause for the log."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
+
+[dependencies]
+http.workspace = true
+serde.workspace = true
+serde_json.workspace = true

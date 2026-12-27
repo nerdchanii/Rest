@@ -1,0 +1,24 @@
+[package]
+name = "rest-rs-files"
+description = "Serving files from disk for Rest.rs: ranges, conditional requests, no path traversal."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
+
+[dependencies]
+rest-rs-error.workspace = true
+rest-rs-http-types.workspace = true
+http.workspace = true
+httpdate.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+# For the examples in the documentation. A path without a version, so that
+# publishing does not see a cycle.
+rest-rs-http = { path = "../rest-rs-http" }
+tokio.workspace = true
