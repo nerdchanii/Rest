@@ -57,7 +57,7 @@ rest-rs-http ──► server, middleware, metrics, tower ──► router ─�
 
 - 화살표는 한 방향입니다. 아래 크레이트는 위 크레이트를 모릅니다.
 - `di`, `validation`, `cache`, `db`, `schedule`은 요청·응답·서버를 모릅니다. `error`만 압니다. (`cache`, `db`, `schedule`은 `di`도 씁니다.)
-- `tx`는 `rest-rs-db`와 `rest-rs-seaorm`이 함께 씁니다.
+- `tx`는 `rest-rs-db`, `rest-rs-seaorm`, `rest-rs-diesel`이 함께 씁니다.
 - `aop`, `openapi`, `tx`는 이 저장소의 다른 크레이트에 의존하지 않습니다.
 - 라이브러리를 만들 때는 필요한 작은 크레이트만 의존하세요. `rest-rs-client`가 그 예입니다.
 
