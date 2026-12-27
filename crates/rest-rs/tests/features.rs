@@ -163,7 +163,7 @@ pub struct GreetingModule;
 // ------------------------------------------------------------------ controller
 
 fn even(value: &u32) -> Result<(), String> {
-    if value % 2 == 0 {
+    if value.is_multiple_of(2) {
         Ok(())
     } else {
         Err("must be even".into())

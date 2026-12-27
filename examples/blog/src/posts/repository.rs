@@ -5,9 +5,14 @@ use rest_rs::prelude::*;
 use super::dto::Post;
 use crate::database::Database;
 
-const SELECT: &str =
-    "SELECT posts.id, posts.author_id, users.name AS author, posts.title, posts.body
-     FROM posts JOIN users ON users.id = posts.author_id";
+/// Queries are whole string literals: sqlx refuses SQL assembled at run
+/// time, which is where injection comes from.
+const LIST: &str = "SELECT posts.id, posts.author_id, users.name AS author, posts.title, posts.body
+     FROM posts JOIN users ON users.id = posts.author_id
+     ORDER BY posts.id DESC LIMIT ? OFFSET ?";
+const FIND: &str = "SELECT posts.id, posts.author_id, users.name AS author, posts.title, posts.body
+     FROM posts JOIN users ON users.id = posts.author_id
+     WHERE posts.id = ?";
 
 /// SQL lives here and nowhere else. It never mentions transactions:
 /// `self.db.conn()` is the open transaction's connection when there is one.
@@ -18,17 +23,15 @@ pub struct PostRepository {
 
 impl PostRepository {
     pub async fn list(&self, limit: u32, offset: u32) -> Result<Vec<Post>> {
-        Ok(
-            sqlx::query_as(&format!("{SELECT} ORDER BY posts.id DESC LIMIT ? OFFSET ?"))
-                .bind(limit)
-                .bind(offset)
-                .fetch_all(&mut *self.db.conn().await?)
-                .await?,
-        )
+        Ok(sqlx::query_as(LIST)
+            .bind(limit)
+            .bind(offset)
+            .fetch_all(&mut *self.db.conn().await?)
+            .await?)
     }
 
     pub async fn find(&self, id: i64) -> Result<Option<Post>> {
-        Ok(sqlx::query_as(&format!("{SELECT} WHERE posts.id = ?"))
+        Ok(sqlx::query_as(FIND)
             .bind(id)
             .fetch_optional(&mut *self.db.conn().await?)
             .await?)

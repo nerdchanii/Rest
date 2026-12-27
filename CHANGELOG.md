@@ -6,6 +6,8 @@ All notable changes are listed here. Versions follow [semantic versioning](https
 
 ### Shipping readiness
 
+- Changed: sqlx 0.9 (was 0.8) and a minimum Rust version of 1.94 (was 1.85). This also clears the two dependency advisories that were on record; none remain.
+
 Found by sending hostile traffic to a running server (malformed HTTP/1 and HTTP/2, slow clients, floods, traversal, shutdown under load):
 
 - Fixed: a WebSocket client that sent pings without reading made the server queue replies without limit. Outgoing data is bounded (`Options::max_send_bytes`).

@@ -12,7 +12,7 @@ git clone https://github.com/nerdchanii/rest
 cargo test --workspace --all-features
 ```
 
-- Rust 1.85 or newer.
+- Rust 1.94 or newer.
 - The `rest-rs-redis` tests need Redis: set `REDIS_URL`, or have `redis-server` installed. Without either they skip themselves.
 
 ## Layout

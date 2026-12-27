@@ -11,7 +11,7 @@ serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
-- Rust 1.85 이상이 필요합니다.
+- Rust 1.94 이상이 필요합니다.
 - 코드에서는 `rest_rs`로 씁니다.
 
 ## 첫 앱

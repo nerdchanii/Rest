@@ -4,17 +4,6 @@
 [advisories]
 version = 2
 yanked = "deny"
-# Both are reached only by this repository's own tests and examples, never
-# by an application that depends on the published crates, and both fixes
-# need a newer Rust than the minimum supported here (1.85).
-ignore = [
-    # `time`, via `rcgen`, which makes certificates for the TLS tests.
-    # Fixed in time 0.3.47 (Rust 1.88).
-    { id = "RUSTSEC-2026-0009", reason = "test-only: certificate generation for the TLS tests" },
-    # Bundled SQLite, used by the tests and the blog example. Needs a
-    # crafted database file on local disk. Fixed with sqlx 0.9 (Rust 1.94).
-    { id = "RUSTSEC-2026-0459", reason = "tests and examples only; sqlx 0.8 cannot take the fixed version" },
-]
 
 [licenses]
 version = 2

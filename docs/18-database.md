@@ -4,7 +4,7 @@
 
 ```toml
 rest-rs = { git = "https://github.com/nerdchanii/Rest", features = ["sqlx"] }
-sqlx = { version = "0.8", features = ["runtime-tokio", "postgres"] }
+sqlx = { version = "0.9", features = ["runtime-tokio", "postgres"] }
 ```
 
 - PostgreSQL, MySQL, SQLite 모두 같은 방식으로 씁니다. 아래 예제의 `Postgres`만 바꾸면 됩니다.
@@ -41,6 +41,8 @@ pub struct DatabaseModule;
 - `binds`를 빠뜨리면 컴파일 에러가 납니다.
 
 ## 쿼리
+
+- sqlx 0.9는 실행 중에 조립한 SQL 문자열(`format!`)을 받지 않습니다. 쿼리는 문자열 리터럴로 쓰고 값은 `.bind(..)`로 넣습니다. 조건이 달라지는 쿼리는 `sqlx::QueryBuilder`를 씁니다.
 
 모든 쿼리는 `db.conn()`으로 얻은 연결에서 실행합니다.
 
